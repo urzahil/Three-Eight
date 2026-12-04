@@ -6,6 +6,8 @@ The movie's volume is your own (the slider in the controls), and the movie plays
 
 A click on the picture plays or pauses for everyone, and a double-click shows it full screen (without pausing anyone). On a phone or tablet a tap only shows or hides the controls: use the play button to play or pause, so a tap meant to find the controls never pauses the film for the room.
 
+While a movie or a shared screen is on the stage, small arrows hide the toolbar at the bottom (the one on its top edge, at the right) and the cameras (the one on their edge facing the picture), and show them again. The choice made outside full screen is remembered on the device. Full screen starts with both hidden; its arrows work there too, and leaving full screen brings back the earlier choice.
+
 ## Choose a movie source
 
 Participants in the same room can use different sources:

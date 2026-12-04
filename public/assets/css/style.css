@@ -329,6 +329,26 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
 .toast.warn { border-color: var(--warn-border); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } }
 
+/* ---- Arrows that hide the toolbar and the cameras (only while something is on the stage) ---- */
+.main, .toolbar { position: relative; }
+.panel-toggle { display: none; position: absolute; z-index: 6; place-items: center; padding: 0; border: 1px solid var(--line); background: var(--bg); color: var(--muted); cursor: pointer; }
+.panel-toggle:hover { color: var(--text); }
+.panel-toggle svg { width: 16px; height: 16px; transition: transform 150ms; }
+.room.watching .panel-toggle { display: grid; }
+/* On top of the toolbar's edge, at the right; with the toolbar hidden it rests on the bottom of the window. */
+.bar-toggle { bottom: 100%; right: 16px; width: 44px; height: 18px; border-bottom: 0; border-radius: 8px 8px 0 0; background: inherit; }
+.room.hide-bar .bar-toggle svg { transform: rotate(180deg); }
+.room.watching.hide-bar .toolbar { padding: 0; border-top: 0; }
+.room.watching.hide-bar .toolbar > .tool { display: none; }
+/* Keep the picture's own controls clear of the arrow. */
+.room.watching.hide-bar .main { padding-bottom: 20px; }
+/* Against the cameras' left edge, halfway down; with the cameras hidden, against the right edge of the window. */
+.cams-toggle { top: 50%; right: 230px; transform: translateY(-50%); width: 18px; height: 44px; border-right: 0; border-radius: 8px 0 0 8px; }
+.cams-toggle svg { transform: rotate(-90deg); }
+.room.hide-cams .cams-toggle { right: 0; }
+.room.hide-cams .cams-toggle svg { transform: rotate(90deg); }
+.room.watching.hide-cams .main.watching .grid { display: none; }
+
 /* ---- Full screen ---- */
 :fullscreen .topbar, .fullscreen .topbar { display: none; }
 
@@ -342,6 +362,11 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
   .main.watching { flex-direction: column; }
   .main.watching .grid { width: auto; height: 96px; grid-template-columns: none !important; grid-auto-flow: column; grid-auto-columns: 150px; grid-auto-rows: 1fr; overflow-x: auto; overflow-y: hidden; }
   .main.watching .tile { aspect-ratio: auto; height: 100%; }
+  /* The cameras are a row under the picture here: the arrow sits on top of it, in the middle. */
+  .cams-toggle { top: auto; right: auto; left: 50%; bottom: 102px; transform: translateX(-50%); width: 44px; height: 18px; border: 1px solid var(--line); border-bottom: 0; border-radius: 8px 8px 0 0; }
+  .cams-toggle svg { transform: none; }
+  .room.hide-cams .cams-toggle { right: auto; bottom: 0; }
+  .room.hide-cams .cams-toggle svg { transform: rotate(180deg); }
   .sidebar { position: fixed; inset: 0; bottom: 66px; width: auto; z-index: 20; border-left: 0; }
   .vol input { width: 60px; }
   #m-back, #m-fwd { display: none; }

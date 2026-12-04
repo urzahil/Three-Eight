@@ -134,7 +134,9 @@ export class Screen {
       if (stream) video.play().catch(() => {});
     }
     if (!id && (document.fullscreenElement || document.webkitFullscreenElement) === box) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    $('main').classList.toggle('watching', this._movieActive() || !!id);
+    const watching = this._movieActive() || !!id;
+    $('main').classList.toggle('watching', watching);
+    $('room').classList.toggle('watching', watching); // shows the arrows that hide the toolbar and the cameras
     if (wasHidden !== !id) this._layout();
   }
 
