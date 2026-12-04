@@ -24,6 +24,7 @@ const SCRIPTS = [
   { name: 'drive-check', file: 'drive-check.js', kind: 'self' },
   { name: 'reconnect-check', file: 'reconnect-check.js', kind: 'self', port: true },
   { name: 'lobby-check', file: 'lobby-check.js', kind: 'self', port: true },
+  { name: 'audio-check', file: 'audio-check.js', kind: 'self', port: true },
 ];
 
 // Scripts left out of the default run when CI is set (they run when named on the command line). Each entry needs a reason.
