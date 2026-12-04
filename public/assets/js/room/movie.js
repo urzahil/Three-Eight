@@ -122,6 +122,7 @@ export class Movie {
         this._renderDriveItems(); // subtitle files become available once a movie is chosen
       }
       this._updatePlaybackState();
+      this._renderMovieTitle();
       this._renderStage();
       this._renderMenus();
       this._renderPeople();
@@ -135,7 +136,18 @@ export class Movie {
     sync.addEventListener('remote-change', (e) => this._announce(e.detail));
 
     this._timeTimer = setInterval(() => this._renderTime(), 250);
+    this._renderMovieTitle();
     this._renderStage();
+  }
+
+  /** The room's film, in the top bar next to the room's name (hidden when there is none). */
+  _renderMovieTitle() {
+    const el = $('room-movie');
+    const name = this.sync.state.movie?.name || '';
+    if (el.textContent === name) return;
+    el.textContent = name;
+    el.title = name ? `Watching “${name}”` : '';
+    el.hidden = !name;
   }
 
   _pos() {

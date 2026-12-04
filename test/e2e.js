@@ -190,10 +190,17 @@ async function waitFor(page, fn, arg, timeout = 15000) {
   console.log('speaker picker: default chosen, a missing output falls back');
 
   // --- movie
+  assert.strictEqual(await alice.isVisible('#room-movie'), false, 'no film title before a film is loaded');
   await alice.setInputFiles('#movie-file', MOVIE);
   await waitFor(alice, () => !document.getElementById('stage').hidden && document.getElementById('movie').readyState >= 2, null, 20000);
   await waitFor(bob, () => !document.getElementById('stage').hidden && document.getElementById('movie-overlay').textContent.includes("Stream from Alice's copy"));
   console.log('bob sees movie prompt');
+  // The film's title is in the top bar, next to the room's name, for everyone (also before they open their copy).
+  for (const p of [alice, bob]) {
+    await waitFor(p, (name) => document.getElementById('room-movie').textContent === name && !document.getElementById('room-movie').hidden, path.basename(MOVIE));
+    assert.strictEqual(await p.isVisible('#room-movie'), true);
+  }
+  console.log('film title shown in the top bar');
   await bob.setInputFiles('#movie-file', MOVIE);
   await waitFor(bob, () => document.getElementById('movie').readyState >= 2, null, 20000);
   await waitFor(alice, () => /Everyone ready/.test(document.getElementById('m-ready').textContent));
