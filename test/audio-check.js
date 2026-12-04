@@ -1,6 +1,6 @@
 // Browser test: someone who joins with the camera off and the microphone on is heard at once. A <video> whose
 // stream has a video track does not start before the first frame in Chrome, so the camera's (muted) track must stay
-// out of the tile's stream until frames come. Starts its own server. No fixtures needed.
+// out of the tile's stream until frames come, and the tile takes it without reloading. Starts its own server. No fixtures needed.
 // Usage: node test/audio-check.js   (PORT, default 4754)
 const { chromium } = require('playwright');
 const { spawn } = require('child_process');
@@ -70,6 +70,11 @@ const peerTile = () => {
     });
     assert.deepStrictEqual((await Alice.evaluate(peerTile)).kinds, ['audio'], 'no camera track while it sends no frames');
     console.log('camera off, microphone on: heard from the start');
+    // From now on the element must not reload (each reload cuts the sound): it takes the camera's track as it comes.
+    await Alice.evaluate(() => {
+      window.__reloads = 0;
+      document.querySelector('.tile:not(.self) video').addEventListener('emptied', () => window.__reloads++);
+    });
 
     // His camera on: the picture comes, the sound goes on.
     await Bob.click('#t-cam');
@@ -86,6 +91,7 @@ const peerTile = () => {
     const after = await Alice.evaluate(peerTile);
     assert.ok(after.playing && after.t > t0 + 1, `still playing after the camera went off (${JSON.stringify(after)})`);
     assert.ok(after.kinds.includes('audio'));
+    assert.strictEqual(await Alice.evaluate(() => window.__reloads), 0, 'the sound was never cut by a reload');
     console.log('camera off again: sound goes on');
     console.log('AUDIO CHECK PASSED');
   } finally {

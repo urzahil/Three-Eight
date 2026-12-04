@@ -83,7 +83,7 @@ export class Tiles {
       const peer = e.detail.peer;
       const t = this.tiles.get(peer.id);
       if (!t) return;
-      t.video.srcObject = peer.stream;
+      if (t.video.srcObject !== peer.stream) t.video.srcObject = peer.stream;
       t.video.play().catch(() => {});
       const at = peer.stream.getAudioTracks()[0];
       if (at && t.levelTrack !== at) {
