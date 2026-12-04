@@ -17,11 +17,38 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitFor = (page, fn, arg, timeout = 15000) => page.waitForFunction(fn, arg, { timeout, polling: 100 });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'te-audio-'));
 
-// The other person's tile: is it playing (time moves), and with which tracks?
+// The other person's tile: is it playing, and with which tracks?
 const peerTile = () => {
   const v = document.querySelector('.tile:not(.self) video');
-  return v && { playing: !v.paused && v.readyState >= 2, t: v.currentTime, w: v.videoWidth, kinds: (v.srcObject?.getTracks() || []).map((t) => t.kind).sort() };
+  return v && { playing: !v.paused && v.readyState >= 2, w: v.videoWidth, kinds: (v.srcObject?.getTracks() || []).map((t) => t.kind).sort() };
 };
+
+// Chrome does not pass what a <video> plays from a WebRTC stream to Web Audio, so the sound is checked in two parts:
+// the element plays (the bug: it never started), and the audio track it plays carries sound (Chrome's fake
+// microphone beeps every second). The element's currentTime says nothing: with a video track it follows the frames,
+// and stops with the camera while the sound goes on.
+const meter = () => {
+  const v = document.querySelector('.tile:not(.self) video');
+  const ac = new AudioContext();
+  const an = ac.createAnalyser();
+  an.fftSize = 2048;
+  ac.createMediaStreamSource(new MediaStream(v.srcObject.getAudioTracks())).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  window.__peaks = [];
+  setInterval(() => {
+    an.getFloatTimeDomainData(buf);
+    window.__peaks.push([performance.now(), Math.max(...buf.map(Math.abs))]);
+  }, 20);
+};
+const loudness = (ms) => Math.max(0, ...window.__peaks.filter(([t]) => t > performance.now() - ms).map(([, p]) => p));
+/** Is Bob heard on Alice's side: her tile for him plays, and his sound arrives? */
+const heard = async (page) => {
+  await sleep(2500);
+  const { playing } = await page.evaluate(peerTile);
+  return { playing, peak: await page.evaluate(loudness, 2000) };
+};
+const LOUD = 0.05;
+const ok = (h) => h.playing && h.peak > LOUD;
 
 (async () => {
   const server = spawn(process.execPath, [path.resolve(__dirname, '..', 'server', 'server.js')], {
@@ -66,22 +93,17 @@ const peerTile = () => {
     // Alice hears Bob: his tile plays (audio only) without his camera ever being on.
     await waitFor(Alice, () => {
       const v = document.querySelector('.tile:not(.self) video');
-      return v && !v.paused && v.readyState >= 2 && v.currentTime > 1 && v.srcObject?.getAudioTracks().length === 1;
+      return v?.srcObject?.getAudioTracks().length === 1;
     });
+    await Alice.evaluate(meter);
+    const events = () => Alice.evaluate(() => {
+      const v = document.querySelector('.tile:not(.self) video');
+      return `readyState ${v.readyState}, paused ${v.paused}, tracks ${v.srcObject?.getTracks().map((t) => t.kind + (t.muted ? ' (muted)' : '')).join(', ')}`;
+    });
+    let h = await heard(Alice);
+    assert.ok(ok(h), `Bob is heard with his camera off (${JSON.stringify(h)}; ${await events()})`);
     assert.deepStrictEqual((await Alice.evaluate(peerTile)).kinds, ['audio'], 'no camera track while it sends no frames');
     console.log('camera off, microphone on: heard from the start');
-    // What the element and Bob's camera track do from now on, for the messages below.
-    await Alice.evaluate(() => {
-      const v = document.querySelector('.tile:not(.self) video');
-      const log = (n) => window.__log.push(`${n}@${v.currentTime.toFixed(2)}`);
-      window.__log = [];
-      for (const n of ['emptied', 'loadstart', 'waiting', 'playing', 'pause']) v.addEventListener(n, () => log(n));
-      for (const t of room.mesh.peers.values().next().value._videoBySid.values()) {
-        t.addEventListener('mute', () => log('camera-mute'));
-        t.addEventListener('unmute', () => log('camera-unmute'));
-      }
-    });
-    const events = () => Alice.evaluate(() => window.__log.join(' '));
 
     // His camera on: the picture comes, the sound goes on.
     await Bob.click('#t-cam');
@@ -89,17 +111,16 @@ const peerTile = () => {
       const v = document.querySelector('.tile:not(.self) video');
       return v && !v.paused && v.videoWidth > 0 && v.srcObject?.getTracks().length === 2;
     });
+    h = await heard(Alice);
+    assert.ok(ok(h), `Bob is heard with his camera on (${JSON.stringify(h)}; ${await events()})`);
     console.log('camera on: picture and sound');
 
-    // And off again: the sound keeps playing (Chrome may restart the element's clock when the camera track goes, so
-    // what counts is that the time runs once things have settled).
+    // And off again: the sound goes on.
     await Bob.click('#t-cam');
-    await sleep(3000);
-    const t1 = await Alice.evaluate(peerTile);
     await sleep(1000);
-    const t2 = await Alice.evaluate(peerTile);
-    assert.ok(t2.playing && t2.t > t1.t + 0.7, `still playing after the camera went off: ${JSON.stringify([t1, t2])}; ${await events()}`);
-    assert.ok(t2.kinds.includes('audio'));
+    h = await heard(Alice);
+    assert.ok(ok(h), `Bob is heard after his camera went off (${JSON.stringify(h)}; ${await events()})`);
+    assert.ok((await Alice.evaluate(peerTile)).kinds.includes('audio'));
     console.log('camera off again: sound goes on');
     console.log('AUDIO CHECK PASSED');
   } finally {
