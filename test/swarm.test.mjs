@@ -8,6 +8,12 @@ import './browser-globals.mjs';
 import { sanitizeCues, MAX_CUES, Swarm, T, DENIED, HEADER, MAX_FRAME, MAX_PAYLOAD, assignFetcher, decodeFrame, encodeFrame, filmKey, keyId, mergeRanges, parseHave, movieKeys, computeFingerprint, fingerprintRanges, sizeKey, FP_RE } from '../public/assets/js/player/swarm.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Wait until `cond()` holds (or `ms` pass: the assertion that follows then fails with its own message). A fixed
+ * sleep is not enough on a slow machine: messages between the test's peers go through timers too. */
+async function until(cond, ms = 2000) {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await sleep(5);
+}
 const P = 256 * 1024; // piece size used here (the real one is 1 MiB)
 const BS = 64 * 1024; // block size of the RemoteFile under test
 
@@ -220,8 +226,9 @@ test('peer with a whole copy: pieces are requested from it and spread over the h
   h2.swarm.openLocal(file);
   const rf = peerFile(a.swarm, data);
   rf.swarm.activate();
-  await sleep(30);
-  assert.deepEqual(a.swarm.holders({ size: data.length, fp: fpSync(data) }), ['h1', 'h2']);
+  const film = { size: data.length, fp: fpSync(data) };
+  await until(() => a.swarm.holders(film).length === 2); // both have announced their copy (a fixed 30 ms was too short in CI)
+  assert.deepEqual(a.swarm.holders(film), ['h1', 'h2']);
   assert.deepEqual(a.swarm.holders({ size: data.length + 1, fp: fpSync(data) }), [], 'a movie of another size has no holders');
   assert((await read(rf, 0, data.length)).equals(data), 'whole file, read through the swarm, is intact');
   const asked = (id) => a.mesh.out(T.WANT).filter((x) => x.to === id).map((x) => x.f.piece).sort();
