@@ -59,6 +59,7 @@ The browser suite requires ffmpeg and Playwright's Chromium. Each browser script
 | `test/screen-check.js` | Screen sharing, a late joiner seeing the share, one sharer at a time, share/movie exclusion and stopping. |
 | `test/reconnect-check.js` | Peer links and chat recovering after a lost signaling connection or a server restart. |
 | `test/lobby-check.js` | Joining while the camera/microphone prompt is unanswered, with devices attaching later. |
+| `test/audio-check.js` | Someone who joins with the camera off and the microphone on is heard at once; their camera later shows and leaves without cutting the sound. |
 
 `npm test` runs the unit tests, including `test/swarm.test.mjs` for the movie-sharing protocol.
 

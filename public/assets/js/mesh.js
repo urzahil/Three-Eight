@@ -318,11 +318,11 @@ class Peer {
       } else {
         this._videoBySid.delete(sid); // re-insert: the latest stays last
         this._videoBySid.set(sid, ev.track);
+        // A camera that is off sends no frames: its track is muted. See _route.
+        ev.track.addEventListener('mute', () => this._route());
+        ev.track.addEventListener('unmute', () => this._route());
       }
-      const { camera, screen } = routeVideo(this._audioSid, this._videoBySid);
-      this._setTrack(this.stream, 'video', camera);
-      this._setTrack(this.screenStream, 'video', screen);
-      this.mesh._emit('track', { peer: this });
+      this._route();
     };
     // Encodings can be missing until a negotiation is done (e.g. for a screen transceiver just added).
     pc.onsignalingstatechange = () => {
@@ -382,6 +382,20 @@ class Peer {
         }, 4000);
       }
     };
+  }
+
+  /**
+   * Put the incoming tracks in their streams and tell the tiles ('track'). The camera's track is left out of
+   * `stream` while it is muted (no frames: the camera is off, or nothing arrived yet): a <video> whose stream has a
+   * video track does not start before the first frame in Chrome, so the microphone would stay silent until the
+   * camera is turned on once.
+   */
+  _route() {
+    if (this.closed) return;
+    const { camera, screen } = routeVideo(this._audioSid, this._videoBySid);
+    this._setTrack(this.stream, 'video', camera && !camera.muted ? camera : null);
+    this._setTrack(this.screenStream, 'video', screen);
+    this.mesh._emit('track', { peer: this });
   }
 
   /** Keep at most one track of `kind` in `stream`: `track`, or none. */
