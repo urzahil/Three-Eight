@@ -36,6 +36,46 @@ export class Toolbar {
     $('sidebar-close').onclick = () => this.toggleSidebar(null);
     for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => this._selectTab(tab.dataset.tab);
     this._refreshToolbar();
+    this._initPanelToggles();
+  }
+
+  /**
+   * The arrows that hide the toolbar and the column of cameras while a movie (or a shared screen) is on the stage.
+   * Outside full screen the choice is remembered; full screen starts with both hidden, and leaving it brings back
+   * the choice made outside.
+   */
+  _initPanelToggles() {
+    const saved = { bar: !!store.get('hideToolbar', false), cams: !!store.get('hideCams', false) };
+    let full = null; // the full-screen choice while in full screen, else null
+    const apply = () => {
+      const hide = full || saved;
+      const room = $('room');
+      room.classList.toggle('hide-bar', hide.bar);
+      room.classList.toggle('hide-cams', hide.cams);
+      for (const [id, hidden, what] of [['bar-toggle', hide.bar, 'toolbar'], ['cams-toggle', hide.cams, 'cameras']]) {
+        const b = $(id);
+        b.title = `${hidden ? 'Show' : 'Hide'} the ${what}`;
+        b.setAttribute('aria-label', b.title);
+        b.setAttribute('aria-expanded', String(!hidden));
+      }
+    };
+    const toggle = (key) => {
+      const hide = full || saved;
+      hide[key] = !hide[key];
+      if (!full) store.set(key === 'bar' ? 'hideToolbar' : 'hideCams', hide[key] || null);
+      apply();
+    };
+    $('bar-toggle').onclick = () => toggle('bar');
+    $('cams-toggle').onclick = () => toggle('cams');
+    const onFs = () => {
+      const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+      if (fs === !!full) return;
+      full = fs ? { bar: true, cams: true } : null;
+      apply();
+    };
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    apply();
   }
 
   /** A "Rejoin" button on the message screen (the lobby of this room again). */
