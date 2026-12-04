@@ -1084,7 +1084,9 @@ test('a frozen only holder: the message comes after about two timeouts, not one 
   await assert.rejects(read(rf, 0, 8 * P), /Could not get this part/);
   const took = Date.now() - t0;
   // RemoteFile retries the read; every attempt asks the holder again until it has failed soleTries times in a row
-  assert(took >= 160 && took < 400, `two timeouts (2 x 80 ms) in all: ${took} ms`);
+  // The lower bound allows some slack: Node timers can fire about 1 ms early relative to Date.now(),
+  // and the two timeouts add up (159 ms was seen in CI). 150 still rules out a single timeout (80 ms).
+  assert(took >= 150 && took < 400, `two timeouts (2 x 80 ms) in all: ${took} ms`);
   const wants = me.mesh.out(T.WANT).length;
   assert(wants <= 2 * me.swarm.maxWantsPerPeer, `at most two rounds of wants (its slots): ${wants}`);
   assert(me.swarm.fails.get('h') >= me.swarm.soleTries);
