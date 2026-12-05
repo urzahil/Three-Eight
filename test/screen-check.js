@@ -77,6 +77,26 @@ const lastToast = () => [...document.querySelectorAll('.toast')].map((t) => t.te
     assert.strictEqual(ids.tile, ids.cam, 'the tile shows the camera');
     console.log('Bob sees Alice’s screen on the stage, and her camera in her tile');
 
+    // --- full screen: the arrows show and hide the toolbar, whether the cameras are shown or not. The top bar is
+    // hidden there, and the toolbar must keep the room's bottom row (it once took the stretching middle one).
+    const bars = () => {
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      return { toolbar: r('toolbar').height, bottom: r('toolbar').bottom, main: r('main').bottom, h: innerHeight };
+    };
+    await bob.mouse.click(10, 10);
+    await bob.keyboard.press('f');
+    await waitFor(bob, () => !!document.fullscreenElement && document.getElementById('room').classList.contains('hide-bar'));
+    await bob.click('#cams-toggle'); // cameras shown, toolbar still hidden
+    let b = await bob.evaluate(bars);
+    assert.ok(b.toolbar === 0 && b.main === b.h, 'with the cameras shown, the hidden toolbar takes no room: ' + JSON.stringify(b));
+    await bob.click('#cams-toggle'); // cameras hidden
+    await bob.click('#bar-toggle'); // toolbar shown
+    b = await bob.evaluate(bars);
+    assert.ok(b.toolbar > 40 && b.bottom === b.h && b.main === b.h - b.toolbar, 'with the cameras hidden, the toolbar shows at the bottom: ' + JSON.stringify(b));
+    await bob.keyboard.press('f');
+    await waitFor(bob, () => !document.fullscreenElement);
+    console.log('in full screen, the toolbar hides and shows with the cameras shown or hidden');
+
     // --- Carol joins during the share
     const carol = await join('Carol');
     await waitFor(carol, seesScreen, 'Alice');

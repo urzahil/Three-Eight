@@ -156,7 +156,11 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 .room { position: fixed; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); overflow: hidden; }
 .topbar { display: flex; align-items: center; gap: 12px; padding: 8px 16px; padding-top: max(8px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); background: var(--bg); min-height: 52px; }
 .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--warn-bg); color: var(--warn-text); }
-.room-body { display: flex; min-height: 0; }
+/* Each in its own row: in full screen the top bar is hidden, and auto-placement would otherwise move the body into
+   the top bar's auto row and the toolbar into the stretching middle one. */
+.topbar { grid-row: 1; }
+.room-body { grid-row: 2; display: flex; min-height: 0; }
+.toolbar { grid-row: 3; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
 .main.watching { flex-direction: row; }
 .sidebar { width: 330px; flex: none; border-left: 1px solid var(--line); background: var(--bg-2); display: flex; flex-direction: column; min-height: 0; }
