@@ -80,3 +80,19 @@ test('a second open while the first is still opening does nothing', async (t) =>
   await Promise.all([a, b]);
   assert.equal(doc.created.filter((el) => el.tag === 'video').length, 1, 'one proxy video');
 });
+
+test('subtitle lines wrap inside the window, also Chinese/Japanese text without spaces and an over-long word', () => {
+  fakeDom();
+  const pip = new CompactPip(player(), { scene });
+  // Every character is 10 px wide; a line holds 100 px.
+  pip._ctx = { font: '', measureText: (t) => ({ width: [...t].length * 10 }) };
+  const lines = (text) => pip._wrap([{ text, i: false, b: false, u: false }], 20, 100).map((l) => l.map((p) => p.text).join(''));
+  assert.deepEqual(lines('hello world again'), ['hello ', 'world ', 'again']);
+  const cjk = lines('これは字幕のテストです。長い文章');
+  assert.ok(cjk.length > 1, 'wrapped');
+  assert.ok(cjk.every((l) => [...l].length <= 10), JSON.stringify(cjk));
+  assert.equal(cjk.join(''), 'これは字幕のテストです。長い文章', 'nothing lost');
+  const url = lines('see https://example.com/a/very/long/path/indeed');
+  assert.ok(url.every((l) => [...l.trimEnd()].length <= 10), JSON.stringify(url));
+  assert.equal(url.join(''), 'see https://example.com/a/very/long/path/indeed');
+});

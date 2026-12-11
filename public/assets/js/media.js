@@ -505,6 +505,13 @@ export function audioContext() {
   return ctx;
 }
 
+/** Leaving the room: close the shared AudioContext (its audio thread runs until then). A later call makes a new one. */
+export function closeAudioContext() {
+  const c = ctx;
+  ctx = null;
+  c?.close?.().catch(() => {});
+}
+
 /** Calls cb(level 0..1) ~15 times a second. Returns a stop function. */
 export function watchLevel(track, cb) {
   const ac = audioContext();

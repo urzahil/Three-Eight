@@ -185,6 +185,8 @@ export class DriveClient {
    * e.g. after a media error that may mean the cookie is gone).
    */
   ensureSession(force = false) {
+    // Left the room (or retired for another folder): the cookie was cleared, so an earlier success no longer holds.
+    if (this.ended) return Promise.reject(abortError());
     if (force || this.session.failed) this._startSession();
     return this.session;
   }
@@ -293,13 +295,47 @@ export class DriveClient {
       throw networkError(err);
     }
     if (!res.ok) throw await serverError(res);
-    let buf;
-    try {
-      buf = new Uint8Array(await res.arrayBuffer());
-    } catch (err) {
-      throw networkError(err);
+    const tooLarge = () => new Error('That file is too large.');
+    if (Number(res.headers.get('content-length')) > maxBytes) {
+      res.body?.cancel().catch(() => {});
+      throw tooLarge();
     }
-    if (buf.length > maxBytes) throw new Error('That file is too large.');
+    // Read it piece by piece and stop at the limit: the listing's size may be wrong (the file was replaced since),
+    // and the whole answer must not be held in memory first.
+    const reader = res.body?.getReader();
+    if (!reader) {
+      let buf;
+      try {
+        buf = new Uint8Array(await res.arrayBuffer());
+      } catch (err) {
+        throw networkError(err);
+      }
+      if (buf.length > maxBytes) throw tooLarge();
+      return buf;
+    }
+    const parts = [];
+    let total = 0;
+    for (;;) {
+      let step;
+      try {
+        step = await reader.read();
+      } catch (err) {
+        throw networkError(err);
+      }
+      if (step.done) break;
+      total += step.value.length;
+      if (total > maxBytes) {
+        reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      parts.push(step.value);
+    }
+    const buf = new Uint8Array(total);
+    let at = 0;
+    for (const part of parts) {
+      buf.set(part, at);
+      at += part.length;
+    }
     return buf;
   }
 }

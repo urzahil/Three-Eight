@@ -44,7 +44,9 @@
 [data-ui="coss"] .card, [data-ui="coss"] .dialog { border-color: rgba(255, 255, 255, 0.08); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), var(--shadow); }
 [data-ui="coss"] input:not([type=checkbox]):not([type=range]):not([type=file]),
 [data-ui="coss"] select { background: transparent; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); padding: 9px 12px; }
-[data-ui="coss"] input:focus, [data-ui="coss"] select:focus { border-color: #737373; box-shadow: 0 0 0 3px rgba(163, 163, 163, 0.25); }
+/* The dropdown list itself takes the select's background on Windows: transparent would show light text on white. */
+[data-ui="coss"] select option { background-color: var(--bg-2); color: var(--text); }
+[data-ui="coss"] input:not([type=checkbox]):not([type=range]):not([type=file]):focus, [data-ui="coss"] select:focus { border-color: #737373; box-shadow: 0 0 0 3px rgba(163, 163, 163, 0.25); }
 [data-ui="coss"] button:focus-visible, [data-ui="coss"] .seek:focus-visible { outline: 2px solid #737373; }
 [data-ui="coss"] .tool.active { background: var(--bg-3); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
 [data-ui="coss"] .tabs { padding: 8px; }
@@ -93,8 +95,8 @@
 [data-ui="align"] .btn.danger:hover { background: rgba(251, 55, 72, 0.1); }
 [data-ui="align"] input:not([type=checkbox]):not([type=range]):not([type=file]),
 [data-ui="align"] select { background: var(--bg-2); box-shadow: 0 1px 2px rgba(10, 13, 20, 0.3); }
-[data-ui="align"] input:hover, [data-ui="align"] select:hover { background: var(--bg-3); }
-[data-ui="align"] input:focus, [data-ui="align"] select:focus { border-color: var(--line); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px rgba(153, 160, 174, 0.3); }
+[data-ui="align"] input:not([type=checkbox]):not([type=range]):not([type=file]):hover, [data-ui="align"] select:hover { background: var(--bg-3); }
+[data-ui="align"] input:not([type=checkbox]):not([type=range]):not([type=file]):focus, [data-ui="align"] select:focus { border-color: var(--line); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px rgba(153, 160, 174, 0.3); }
 [data-ui="align"] label, [data-ui="align"] .field { color: var(--text); font-weight: 500; font-size: 14px; }
 [data-ui="align"] .tool { border-radius: 12px; color: var(--muted); }
 [data-ui="align"] .tool:hover { color: var(--text); }
@@ -144,7 +146,7 @@
 [data-ui="daisy"] .card { background: var(--bg-2); }
 [data-ui="daisy"] input:not([type=checkbox]):not([type=range]):not([type=file]),
 [data-ui="daisy"] select { background: var(--bg); border-color: rgba(236, 249, 255, 0.2); min-height: 40px; padding: 8px 12px; }
-[data-ui="daisy"] input:focus, [data-ui="daisy"] select:focus { border-color: rgba(236, 249, 255, 0.2); outline: 2px solid rgba(236, 249, 255, 0.2); outline-offset: 2px; }
+[data-ui="daisy"] input:not([type=checkbox]):not([type=range]):not([type=file]):focus, [data-ui="daisy"] select:focus { border-color: rgba(236, 249, 255, 0.2); outline: 2px solid rgba(236, 249, 255, 0.2); outline-offset: 2px; }
 [data-ui="daisy"] .tool.active { background: var(--accent); color: var(--accent-ink); }
 [data-ui="daisy"] .tool.active svg { color: var(--accent-ink); }
 [data-ui="daisy"] .tabs { margin: 8px; padding: 4px; border: 0; border-radius: var(--r-btn); background: var(--bg); }
@@ -195,8 +197,8 @@
 [data-ui="hero"] .card, [data-ui="hero"] .dialog { border: 0; }
 [data-ui="hero"] input:not([type=checkbox]):not([type=range]):not([type=file]),
 [data-ui="hero"] select { background: var(--bg-3); border-color: transparent; min-height: 40px; padding: 8px 12px; transition: background-color 0.15s; }
-[data-ui="hero"] input:hover, [data-ui="hero"] select:hover { background: var(--line); }
-[data-ui="hero"] input:focus, [data-ui="hero"] select:focus { border-color: transparent; background: var(--bg-3); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
+[data-ui="hero"] input:not([type=checkbox]):not([type=range]):not([type=file]):hover, [data-ui="hero"] select:hover { background: var(--line); }
+[data-ui="hero"] input:not([type=checkbox]):not([type=range]):not([type=file]):focus, [data-ui="hero"] select:focus { border-color: transparent; background: var(--bg-3); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
 [data-ui="hero"] button:focus-visible, [data-ui="hero"] .seek:focus-visible { outline-color: var(--accent); }
 [data-ui="hero"] .topbar, [data-ui="hero"] .toolbar { border-color: rgba(255, 255, 255, 0.1); }
 [data-ui="hero"] .sidebar { border-color: rgba(255, 255, 255, 0.1); }
@@ -252,8 +254,8 @@
 [data-ui="ant"] .topbar, [data-ui="ant"] .toolbar { background: var(--bg-2); }
 [data-ui="ant"] input:not([type=checkbox]):not([type=range]):not([type=file]),
 [data-ui="ant"] select { background: var(--bg-2); padding: 6px 11px; min-height: 36px; transition: all 0.2s; }
-[data-ui="ant"] input:hover, [data-ui="ant"] select:hover { border-color: #3c89e8; }
-[data-ui="ant"] input:focus, [data-ui="ant"] select:focus { border-color: #3c89e8; box-shadow: 0 0 0 2px rgba(0, 60, 180, 0.15); }
+[data-ui="ant"] input:not([type=checkbox]):not([type=range]):not([type=file]):hover, [data-ui="ant"] select:hover { border-color: #3c89e8; }
+[data-ui="ant"] input:not([type=checkbox]):not([type=range]):not([type=file]):focus, [data-ui="ant"] select:focus { border-color: #3c89e8; box-shadow: 0 0 0 2px rgba(0, 60, 180, 0.15); }
 [data-ui="ant"] label, [data-ui="ant"] .field { color: var(--text); font-size: 14px; }
 [data-ui="ant"] button:focus-visible, [data-ui="ant"] .seek:focus-visible { outline: 4px solid #153450; outline-offset: 1px; }
 [data-ui="ant"] .tool { border-radius: 6px; }

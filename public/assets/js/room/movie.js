@@ -98,15 +98,15 @@ export class Movie {
     this._initMenus();
 
     // Hide controls when idle.
-    let idleTimer = 0;
     const hide = () => {
-      clearTimeout(idleTimer);
+      clearTimeout(this._idleTimer);
       if (!p.paused && !box.querySelector('.menu:not([hidden])')) box.classList.add('idle');
     };
     const wake = () => {
       box.classList.remove('idle');
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(hide, 3000);
+      clearTimeout(this._idleTimer);
+      if (this.left) return;
+      this._idleTimer = setTimeout(hide, 3000);
     };
     this._hideMovieControls = hide;
     box.addEventListener('pointermove', wake);

@@ -694,6 +694,9 @@ class GoogleDrive {
     const url = `${this.apiBase}/drive/v3/files/${GoogleDrive._id(fileId)}?alt=media&supportsAllDrives=true`;
     const res = await this._request(url, { headers: { Range: `bytes=${start}-${end}` }, signal, timeoutMs: 60_000 + len / 20_000 });
     try {
+      // Asked for bytes past the end: the file got shorter (replaced in Drive). Ask for its metadata again next time
+      // rather than keep failing until the cached one expires.
+      if (res.status === 416) this._metas.delete(fileId);
       if (res.status !== 206 && !(res.status === 200 && start === 0 && end === size - 1)) {
         if (res.ok) {
           await res.body?.cancel().catch(noop);
@@ -705,6 +708,8 @@ class GoogleDrive {
       if (res.status === 206) {
         const cr = String(res.headers.get('content-range') || '').trim();
         if (cr !== `bytes ${start}-${end}/${size}`) {
+          const total = /\/(\d+)$/.exec(cr)?.[1];
+          if (total && Number(total) !== size) this._metas.delete(fileId); // another size: the file was replaced
           await res.body?.cancel().catch(noop);
           throw new DriveError('Google Drive sent a different part of the file than asked for.', 502, { retryable: true });
         }

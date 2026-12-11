@@ -33,17 +33,18 @@ self.addEventListener('fetch', (event) => {
   } else {
     return;
   }
-  event.respondWith(networkFirst(req, key));
+  event.respondWith(networkFirst(req, key, event));
 });
 
-async function networkFirst(req, key) {
+async function networkFirst(req, key, event) {
   try {
     const res = await fetch(req);
     // Only the page itself may stand in for "/": anything else (a plain-text answer, say) would break offline loads.
     const html = key !== SHELL_KEY || /^text\/html\b/i.test(res.headers.get('content-type') || '');
     if (res.ok && !res.redirected && res.type === 'basic' && html) {
       const copy = res.clone();
-      caches.open(CACHE).then((c) => c.put(key, copy)).catch(() => {});
+      // Kept alive until written: the browser may stop an idle worker as soon as the response has been handed over.
+      event.waitUntil(caches.open(CACHE).then((c) => c.put(key, copy)).catch(() => {}));
     }
     return res;
   } catch (err) {

@@ -111,8 +111,9 @@ export class Tiles {
     // A tap outside a volume control opened by a long press closes it.
     document.addEventListener('pointerdown', (e) => {
       for (const t of this.tiles.values()) if (t.vol && !t.vol.contains(e.target)) t.el.classList.remove('vol-open');
-    });
-    new ResizeObserver(() => this._layout()).observe($('grid'));
+    }, { signal: this.life });
+    this._resizeObserver = new ResizeObserver(() => this._layout());
+    this._resizeObserver.observe($('grid'));
     this._layout();
   }
 

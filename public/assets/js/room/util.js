@@ -46,6 +46,12 @@ export function roomFromPath(pathname) {
     return null; // URIError
   }
 }
+/** Name an icon-only control: its tooltip, and what a screen reader says (kept equal when the state changes). */
+export function setLabel(el, text) {
+  el.title = text;
+  el.setAttribute('aria-label', text);
+}
+
 export function show(screen) {
   for (const id of ['landing', 'lobby', 'message', 'room']) $(id).hidden = id !== screen;
 }

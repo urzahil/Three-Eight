@@ -1,7 +1,7 @@
 // The settings dialog and the preferences it controls.
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
-import { $, store, setIcon, toast } from './util.js';
+import { $, store, setIcon, toast, setLabel } from './util.js';
 import { SUBTITLE_ENCODINGS } from '../player/subtitles.js';
 import { AudioOutput, outputOptions } from '../media.js';
 
@@ -19,8 +19,8 @@ export function selectDevice(sel, id) {
 
 export class Settings {
   _updateSeekTitles() {
-    $('m-back').title = `Back ${this.seekStep} s (← or j)`;
-    $('m-fwd').title = `Forward ${this.seekStep} s (→ or l)`;
+    setLabel($('m-back'), `Back ${this.seekStep} s (← or j)`);
+    setLabel($('m-fwd'), `Forward ${this.seekStep} s (→ or l)`);
   }
 
   _initSettings() {
@@ -31,10 +31,10 @@ export class Settings {
       // The shared screen's own button: in full screen only when its box is what fills the screen.
       const screenFs = fs && (document.fullscreenElement || document.webkitFullscreenElement) === $('screen-box');
       setIcon($('screen-full'), screenFs ? 'shrink' : 'expand');
-      $('screen-full').title = screenFs ? 'Exit full screen' : 'Full screen';
+      setLabel($('screen-full'), screenFs ? 'Exit full screen' : 'Full screen');
     };
-    document.addEventListener('fullscreenchange', onFs);
-    document.addEventListener('webkitfullscreenchange', onFs);
+    document.addEventListener('fullscreenchange', onFs, { signal: this.life });
+    document.addEventListener('webkitfullscreenchange', onFs, { signal: this.life });
 
     const subScale = store.get('subScale', 1);
     $('subs-layer').style.setProperty('--sub-scale', subScale);

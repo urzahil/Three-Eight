@@ -295,3 +295,15 @@ test('kindOf: Google Docs, Sheets and Slides are never videos or subtitles, what
   assert.strictEqual(kindOf({ name: 'plan.mp4', mimeType: 'application/vnd.google-apps.spreadsheet' }), null);
   assert.strictEqual(kindOf({ name: 'talk.mkv', mimeType: 'application/vnd.google-apps.presentation' }), null);
 });
+
+test('a read that shows the file changed size forgets its metadata, so the next request sees the new file', async () => {
+  const drive = makeDrive();
+  google.addFolder(id(960), 'Shrunk folder');
+  const v1 = crypto.randomBytes(3 * MiB);
+  google.addFile(id(961), 'film.mkv', id(960), v1, 'video/x-matroska');
+  const m1 = await drive.fileMeta(id(961));
+  google.files.get(id(961)).data = crypto.randomBytes(1 * MiB); // replaced by a shorter version
+  await assert.rejects(collect(drive.read(id(961), m1.size, 2 * MiB, m1.size - 1, undefined, m1.rev)));
+  assert.strictEqual(drive._metas.peek(id(961)), undefined, 'the stale metadata is gone');
+  assert.strictEqual((await drive.fileMeta(id(961))).size, 1 * MiB);
+});

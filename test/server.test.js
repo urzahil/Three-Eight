@@ -2725,3 +2725,19 @@ test('drive: removing a member ends its Drive access at once (token, cookie, ope
   for (const ws of [alice.ws, back.ws]) ws.close();
   s.stop();
 });
+
+// ---- Shutdown ------------------------------------------------------------------------------------------------------
+test('SIGTERM: the server exits promptly even when a WebSocket client never answers the close handshake', async () => {
+  const s = await spawnServer({});
+  const ws = new WebSocket(s.base.replace('http', 'ws') + '/ws', { origin: s.base });
+  ws.on('error', () => {});
+  await new Promise((r) => ws.on('open', r));
+  ws._socket.pause(); // a client that has gone quiet (asleep, network gone)
+  const t0 = Date.now();
+  const exited = new Promise((r) => s.child.on('exit', r));
+  s.child.kill('SIGTERM');
+  await exited;
+  assert(Date.now() - t0 < 1500, `exited after ${Date.now() - t0} ms, not at the 2 s forced exit`);
+  ws.terminate();
+  s.stop();
+});

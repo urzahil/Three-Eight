@@ -73,8 +73,8 @@ export class Toolbar {
       full = fs ? { bar: true, cams: true } : null;
       apply();
     };
-    document.addEventListener('fullscreenchange', onFs);
-    document.addEventListener('webkitfullscreenchange', onFs);
+    document.addEventListener('fullscreenchange', onFs, { signal: this.life });
+    document.addEventListener('webkitfullscreenchange', onFs, { signal: this.life });
     apply();
   }
 
@@ -127,7 +127,10 @@ export class Toolbar {
 
   _selectTab(tab) {
     this.tab = tab;
-    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.tab === tab);
+    for (const t of document.querySelectorAll('.tab')) {
+      t.classList.toggle('active', t.dataset.tab === tab);
+      t.setAttribute('aria-selected', String(t.dataset.tab === tab));
+    }
     $('tab-chat').hidden = tab !== 'chat';
     $('tab-people').hidden = tab !== 'people';
     if (tab === 'chat') {

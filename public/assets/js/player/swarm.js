@@ -1060,8 +1060,10 @@ export class Swarm extends EventTarget {
           this.fails.delete(id);
           this.busyRuns.delete(id);
         } else {
-          if (!silent && !sig.aborted) this._markBad(id, hard);
+          const marked = !silent && !sig.aborted;
+          if (marked) this._markBad(id, hard);
           if (this._usable(id)) this.mesh.sendFilm(id, encodeFrame({ type: T.CANCEL, req, key: kid, piece: p }), `c${req}`, URGENT);
+          if (marked) this._failOver(film, id);
         }
         resolve(data);
       };
@@ -1071,6 +1073,15 @@ export class Swarm extends EventTarget {
       this._arm(acq);
       if (!this.mesh.sendFilm(id, encodeFrame({ type: T.WANT, req, key: kid, piece: p }), `w${req}`, URGENT)) acq.finish(null);
     });
+  }
+
+  /**
+   * Peer `id` was just skipped: the other wants it has not started answering are given up at once, so their pieces are
+   * asked elsewhere now rather than after their own timeouts. Each counts as the failure its timeout would have been
+   * (an only holder is still left alone after `soleTries` of them, as before).
+   */
+  _failOver(film, id) {
+    for (const other of [...film.acqs.values()]) if (other.peerId === id && other.got === 0) other.finish(null);
   }
 
   /**
@@ -1111,11 +1122,12 @@ export class Swarm extends EventTarget {
           // Busy now and then is normal; a friend that is busy every time is left alone for a while.
           const runs = (this.busyRuns.get(peer.id) || 0) + 1;
           this.busyRuns.set(peer.id, runs);
+          acq.finish(null, true);
           if (runs >= this.busyLimit) {
             this.busyRuns.delete(peer.id);
             this._markBad(peer.id);
+            this._failOver(film, peer.id);
           }
-          acq.finish(null, true);
         } else acq.finish(null, false, true); // it can't serve this film (stopped sharing): not even as the last resort
         return;
       }

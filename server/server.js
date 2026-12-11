@@ -406,6 +406,8 @@ function sendFile(req, res, file) {
         }
         const stream = fs.createReadStream(file);
         stream.on('error', fail);
+        // The client went away mid-file: pipe() does not end the read stream then, which would keep its descriptor open.
+        res.on('close', () => stream.destroy());
         stream.pipe(res);
       } catch (e) {
         internalError(req, res, e);
@@ -1774,9 +1776,20 @@ server.listen(PORT, HOST, () => {
   if (TLS_FILES) console.log(`TLS certificate valid until ${certValidTo(tlsInUse.cert)}; it is read again on SIGHUP and every 12 hours.`);
 });
 
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const ws of wss.clients) ws.close(1001, 'server shutdown');
+  wss.close(); // no new sockets; stops the heartbeat
+  // Film responses can stream for hours: cut them, or server.close() would wait for them until the forced exit.
+  for (const set of driveStreams.values()) for (const entry of [...set]) entry.abort();
   server.close(() => process.exit(0));
+  server.closeIdleConnections?.(); // keep-alive connections with no request in flight
+  // A client that does not answer the close handshake (asleep, network gone) would hold the exit until the timeout.
+  setTimeout(() => {
+    for (const ws of wss.clients) ws.terminate();
+  }, 500).unref();
   setTimeout(() => process.exit(0), 2000).unref();
 }
 process.on('SIGTERM', shutdown);

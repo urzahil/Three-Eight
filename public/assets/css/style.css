@@ -99,7 +99,7 @@ input:not([type=checkbox]):not([type=range]):not([type=file]), select {
 input:focus, select:focus { border-color: var(--accent); }
 input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  display: inline-flex; flex-direction: row; align-items: center; justify-content: center; gap: 8px; /* row: also on a <label class="btn"> */
   font: inherit; font-weight: var(--btn-weight); color: var(--text); background: var(--bg-3);
   border: 1px solid var(--line); border-radius: var(--r-btn); padding: 10px 16px; cursor: pointer; text-decoration: none;
 }
@@ -109,7 +109,12 @@ input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; }
 .btn.danger { background: transparent; color: var(--danger-text); border-color: var(--danger-border); }
 .btn.ghost { background: transparent; border-color: transparent; }
 .btn:disabled { opacity: 0.55; cursor: default; }
-.file-btn input { display: none; }
+.file-btn { position: relative; }
+/* Hidden from sight, not from the keyboard: Tab reaches the file input, and the button shows where focus is. */
+.file-btn input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; clip-path: inset(50%); pointer-events: none; }
+.file-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Text for screen readers only. */
+.visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
 .icon-btn {
   display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--r-control);
@@ -159,7 +164,7 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 /* Each in its own row: in full screen the top bar is hidden, and auto-placement would otherwise move the body into
    the top bar's auto row and the toolbar into the stretching middle one. */
 .topbar { grid-row: 1; }
-.room-body { grid-row: 2; display: flex; min-height: 0; }
+.room-body { grid-row: 2; display: flex; min-height: 0; position: relative; }
 .toolbar { grid-row: 3; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 10px; gap: 10px; min-height: 0; }
 .main.watching { flex-direction: row; }
@@ -229,7 +234,8 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 .movie-controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 30px 12px 8px; background: linear-gradient(transparent, var(--controls-scrim)); transition: opacity 200ms; z-index: 3; }
 .seek-row { display: flex; align-items: center; gap: 10px; }
 .time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--time-text); min-width: 44px; text-align: center; }
-.time-toggle { cursor: pointer; user-select: none; }
+.time-toggle { cursor: pointer; user-select: none; background: none; border: 0; padding: 0; color: inherit; font: inherit; }
+.tab-list { display: contents; } /* the tabs keep their place in .tabs; the close button stays outside the tablist */
 .seek { position: relative; flex: 1; height: 18px; cursor: pointer; touch-action: none; }
 .seek::before, .seek-buffered, .seek-progress { content: ""; position: absolute; left: 0; top: 7px; height: 4px; border-radius: 2px; }
 .seek::before { right: 0; background: var(--seek-track); }
@@ -342,7 +348,7 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
 /* On top of the toolbar's edge, at the right; with the toolbar hidden it rests on the bottom of the window. */
 .bar-toggle { bottom: 100%; right: 16px; width: 44px; height: 18px; border-bottom: 0; border-radius: 8px 8px 0 0; background: inherit; }
 .room.hide-bar .bar-toggle svg { transform: rotate(180deg); }
-.room.watching.hide-bar .toolbar { padding: 0; border-top: 0; }
+.room.watching.hide-bar .toolbar { padding: 0 0 env(safe-area-inset-bottom); border-top: 0; } /* clear of the home indicator */
 .room.watching.hide-bar .toolbar > .tool { display: none; }
 /* Keep the picture's own controls clear of the arrow. */
 .room.watching.hide-bar .main { padding-bottom: 20px; }
@@ -361,7 +367,8 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
   .topbar { padding: 6px 12px; min-height: 46px; }
   .toolbar { gap: 2px; padding-left: 6px; padding-right: 6px; }
   .tool { min-width: 40px; padding: 6px 3px; } /* eight buttons on one row on a 360px phone */
-  .tool span { display: none; }
+  /* The labels go, visually only: screen readers still name each button. */
+  .tool span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .main { padding: 6px; gap: 6px; }
   .main.watching { flex-direction: column; }
   .main.watching .grid { width: auto; height: 96px; grid-template-columns: none !important; grid-auto-flow: column; grid-auto-columns: 150px; grid-auto-rows: 1fr; overflow-x: auto; overflow-y: hidden; }
@@ -371,7 +378,8 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
   .cams-toggle svg { transform: none; }
   .room.hide-cams .cams-toggle { right: auto; bottom: 0; }
   .room.hide-cams .cams-toggle svg { transform: rotate(180deg); }
-  .sidebar { position: fixed; inset: 0; bottom: 66px; width: auto; z-index: 20; border-left: 0; }
+  /* Over the room's middle row only: below the top bar (and the notch) and above the toolbar, whatever their height. */
+  .sidebar { position: absolute; inset: 0; width: auto; z-index: 20; border-left: 0; }
   .vol input { width: 60px; }
   #m-back, #m-fwd { display: none; }
   .ready-pill { display: none; }

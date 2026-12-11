@@ -118,6 +118,7 @@ export class MobilePip {
     pip.addEventListener('close', () => {
       if (this.roomPip === pip) this.roomPip = null;
       this._refreshPip();
+      this._updatePlaybackState();
     });
     // The PiP play/pause button: the room's movie when there is one; with a camera, keep the picture going.
     pip.addEventListener('userpause', () => {
@@ -138,6 +139,7 @@ export class MobilePip {
       return;
     }
     this._refreshPip();
+    this._updatePlaybackState(); // the PiP window's play/pause button shows the room's state
   }
 
   /** The Float button shows whether the room's PiP is open. Called by _refreshPip. */
@@ -171,7 +173,6 @@ export class MobilePip {
   /** One frame of the speaker's camera (or their initials) with their name. Always draws: returns true. */
   _drawSpeaker(ctx, w, h) {
     const id = this._speakerState.id;
-    const root = getComputedStyle(document.documentElement);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     if (!id) {
@@ -192,7 +193,7 @@ export class MobilePip {
       }
     } else {
       const r = Math.round(h * 0.2);
-      ctx.fillStyle = this._avatarColor(id, root);
+      ctx.fillStyle = this._avatarColor(id);
       ctx.beginPath();
       ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
       ctx.fill();
@@ -213,9 +214,22 @@ export class MobilePip {
     return true;
   }
 
-  /** The tile's avatar colour, read from the CSS palette (a canvas cannot use var()). */
-  _avatarColor(id, root) {
+  /**
+   * The tile's avatar colour, read from the CSS palette (a canvas cannot use var()). Remembered per interface style:
+   * reading computed styles 30 times a second costs a style recalculation each time.
+   */
+  _avatarColor(id) {
     const name = /var\((--[\w-]+)\)/.exec(colorFor(id))?.[1];
-    return (name && root.getPropertyValue(name).trim()) || '#555';
+    if (!name) return '#555';
+    const el = document.documentElement;
+    const key = `${el.dataset.ui || ''}|${el.className}|${matchMedia('(prefers-color-scheme: light)').matches}|${name}`;
+    this._avatarColors ??= new Map();
+    let c = this._avatarColors.get(key);
+    if (c === undefined) {
+      c = getComputedStyle(el).getPropertyValue(name).trim() || '#555';
+      if (this._avatarColors.size > 64) this._avatarColors.clear();
+      this._avatarColors.set(key, c);
+    }
+    return c;
   }
 }

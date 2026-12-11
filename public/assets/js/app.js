@@ -2,7 +2,7 @@ import { Signaling } from './signaling.js';
 import { Mesh } from './mesh.js';
 import { MovieSync } from './sync.js';
 import { MoviePlayer } from './player/player.js';
-import { LocalMedia, AudioOutput, outputOptions, watchLevel, audioContext } from './media.js';
+import { LocalMedia, AudioOutput, outputOptions, watchLevel, audioContext, closeAudioContext } from './media.js';
 import { Swarm } from './player/swarm.js';
 import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState, roomFromPath } from './room/util.js';
 import { bindThemeSelect } from './theme.js';
@@ -301,6 +301,9 @@ class Room {
     this.chatIds = new Set();
     this.unread = 0;
     this._mediaSession = false; // handlers registered for the loaded movie
+    // Ends with the room: every listener on document and window passes { signal: this.life } (see leave()).
+    this._life = new AbortController();
+    this.life = this._life.signal;
 
     this.mesh = new Mesh(signaling, id, iceServers);
     this.mesh.setTrack('audio', media.audioTrack);
@@ -392,11 +395,11 @@ class Room {
       showMessage('Opened in another tab', 'You joined this room again in another tab or window, so this one was disconnected. Rejoin to use this one instead.');
       this._offerRejoin();
     });
-    window.addEventListener('pagehide', () => this.leave(false));
+    window.addEventListener('pagehide', () => this.leave(false), { signal: this.life });
     this._wakeLock();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') this._wakeLock();
-    });
+    }, { signal: this.life });
     this.initialized = true;
     if (!welcome.peers.length) this._systemMessage('You are the first one here. Click “Invite” to copy the room link.');
   }
@@ -425,9 +428,13 @@ class Room {
   leave(explicit, { keepDriveSession = false } = {}) {
     if (this.left) return;
     this.left = true;
+    this._life.abort(); // the listeners on document and window
+    this._resizeObserver?.disconnect();
     document.removeEventListener('keydown', this._onKeydown);
     document.removeEventListener('click', this._onDocClick);
     clearInterval(this._timeTimer);
+    clearTimeout(this._movieNoteTimer);
+    clearTimeout(this._idleTimer);
     try {
       this.lock?.release();
     } catch {
@@ -441,11 +448,13 @@ class Room {
     this.sync.destroy();
     this.screen?.destroy();
     this.player.unload();
+    this._syncMediaSession(); // nothing loaded now: drops the lock-screen handlers and the title
     this.swarm.destroy();
     this.mesh.close();
     this.media.stop();
     this.signaling.close();
     for (const t of this.tiles.values()) t.stopLevel?.();
+    closeAudioContext(); // after the level meters: they disconnect from it
     if (explicit) show('message');
   }
 }

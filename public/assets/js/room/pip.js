@@ -2,7 +2,7 @@
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
 import { CompactPip } from '../player/compactpip.js';
-import { $, store, toast, icon, setIcon, pipState } from './util.js';
+import { $, store, toast, icon, setIcon, pipState, setLabel } from './util.js';
 
 export class Pip {
   _initPip() {
@@ -21,8 +21,8 @@ export class Pip {
     video.addEventListener('enterpictureinpicture', () => this._refreshPip());
     video.addEventListener('leavepictureinpicture', () => this._refreshPip());
     // Compact mode puts a proxy <video> in PiP, not the movie element.
-    document.addEventListener('enterpictureinpicture', () => this._refreshPip(), true);
-    document.addEventListener('leavepictureinpicture', () => this._refreshPip(), true);
+    document.addEventListener('enterpictureinpicture', () => this._refreshPip(), { capture: true, signal: this.life });
+    document.addEventListener('leavepictureinpicture', () => this._refreshPip(), { capture: true, signal: this.life });
     this._initMobilePip();
   }
 
@@ -163,7 +163,7 @@ export class Pip {
     this.player.renderer.layout();
     this.player.kickRenderLoop();
     if (win) win.requestAnimationFrame?.(() => this.player.renderer.layout());
-    if (!this.sync.state.paused && this.player.paused) this.player.play().catch(() => {});
+    if (!this.left && !this.sync.state.paused && this.player.paused) this.player.play().catch(() => {});
   }
 
   _onPipClosed() {
@@ -183,7 +183,7 @@ export class Pip {
     const btn = $('m-pip');
     btn.classList.toggle('active', active);
     setIcon(btn, active ? 'pip-exit' : 'pip');
-    btn.title = active ? (pipState.window ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)';
+    setLabel(btn, active ? (pipState.window ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)');
     this._refreshRoomPipButton();
   }
 }
