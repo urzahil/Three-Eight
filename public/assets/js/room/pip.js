@@ -23,9 +23,11 @@ export class Pip {
     // Compact mode puts a proxy <video> in PiP, not the movie element.
     document.addEventListener('enterpictureinpicture', () => this._refreshPip(), true);
     document.addEventListener('leavepictureinpicture', () => this._refreshPip(), true);
+    this._initMobilePip();
   }
 
   togglePip() {
+    if (this.roomPip) return this._closeRoomPip(); // opened on its own when the user left the browser
     if (pipState.window || this.compactPip) return this.closePip();
     if (!this.player.loaded) return;
     if (this.pipMode === 'document') return store.get('pipStyle', 'floating') === 'compact' ? this._openCompactPip() : this._openDocumentPip();
@@ -170,10 +172,11 @@ export class Pip {
 
   _refreshPip() {
     const pe = document.pictureInPictureElement;
-    const active = !!pipState.window || (!!pe && (pe === this.player.video || pe === this.compactPip?.proxy));
+    const active = !!pipState.window || (!!pe && (pe === this.player.video || pe === this.compactPip?.proxy || pe === this.roomPip?.proxy));
     const btn = $('m-pip');
     btn.classList.toggle('active', active);
     setIcon(btn, active ? 'pip-exit' : 'pip');
     btn.title = active ? (pipState.window ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)';
+    this._refreshRoomPipButton();
   }
 }
