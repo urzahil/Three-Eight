@@ -20,7 +20,20 @@ async function api(method, path, body) {
   return data;
 }
 
-let serviceAccount = ''; // email of the Google service account the server uses, '' if Drive is not set up
+let serviceAccount = '';
+let loggedIn = false;
+let refreshSeq = 0; // only the latest refresh() fills the table: an older answer may predate a change
+
+/** Run `fn` with the form's submit button disabled (password hashing on the server takes a moment: no double submit). */
+async function busy(form, fn) {
+  const btn = form.querySelector('button[type=submit], button:not([type])');
+  if (btn) btn.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+} // email of the Google service account the server uses, '' if Drive is not set up
 const driveNames = new Map(); // room name -> verified folder name (memory only)
 
 function driveLink(d) {
@@ -32,16 +45,20 @@ function roomUrl(name) {
 }
 
 async function refresh() {
+  const seq = ++refreshSeq;
   let data;
   try {
     data = await api('GET', '/rooms');
   } catch (err) {
+    if (seq !== refreshSeq || !loggedIn) return;
     if (err.status === 401) return showLogin();
     toast(err.message);
     return;
   }
+  if (seq !== refreshSeq || !loggedIn) return; // a newer refresh is on its way, or we logged out meanwhile
   serviceAccount = data.serviceAccount || '';
   const tbody = $('rooms');
+  const heads = [...document.querySelectorAll('table.rooms thead th')].map((th) => th.textContent.trim());
   tbody.replaceChildren(...data.rooms.map((r) => {
     const tr = document.createElement('tr');
     const tdName = document.createElement('td');
@@ -49,6 +66,7 @@ async function refresh() {
     a.href = roomUrl(r.name);
     a.textContent = r.name;
     a.target = '_blank';
+    a.rel = 'noopener noreferrer';
     tdName.append(a);
     const tdPw = document.createElement('td');
     tdPw.textContent = r.hasPassword ? 'set' : 'none';
@@ -105,6 +123,8 @@ async function refresh() {
     del.classList.add('danger');
     tdAct.append(copy, ' ', pw, ' ', drv, ' ', del);
     tr.append(tdName, tdPw, tdDrive, tdOnline, tdAct);
+    // Narrow screens show each row as a card without the table head: every cell carries its column's name.
+    [...tr.children].forEach((td, i) => { if (heads[i]) td.dataset.label = heads[i]; });
     return tr;
   }));
   $('empty').hidden = data.rooms.length > 0;
@@ -144,9 +164,12 @@ function changePassword(name, hasDrive) {
   d.showModal();
   d.addEventListener('close', async () => {
     if (d.returnValue !== 'save') return;
+    // Read now: the dialog may be opened again (and cleared) before the server answers.
+    const password = $('pw-new').value;
+    const kick = $('pw-kick').checked;
     try {
-      await api('PUT', '/rooms/' + encodeURIComponent(name), { password: $('pw-new').value, kick: $('pw-kick').checked });
-      if (hasDrive && !$('pw-new').value) toast(`Password removed. Anyone with the link to “${name}” can now stream its Google Drive folder.`, 10000, 'warn');
+      await api('PUT', '/rooms/' + encodeURIComponent(name), { password, kick });
+      if (hasDrive && !password) toast(`Password removed. Anyone with the link to “${name}” can now stream its Google Drive folder.`, 10000, 'warn');
       else toast('Password updated');
     } catch (err) {
       toast(err.message);
@@ -204,6 +227,9 @@ $('drive-copy').onclick = async () => {
 };
 
 function showLogin() {
+  loggedIn = false;
+  refreshSeq++; // an answer still on its way must not fill the table again
+  $('rooms').replaceChildren();
   $('panel').hidden = true;
   $('login').hidden = false;
   $('login-password').focus();
@@ -211,6 +237,7 @@ function showLogin() {
 }
 
 function showPanel() {
+  loggedIn = true;
   $('login').hidden = true;
   $('panel').hidden = false;
   refresh();
@@ -223,14 +250,16 @@ $('url-example').textContent = `${location.origin}/ROOM_NAME`;
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('login-error').hidden = true;
-  try {
-    await api('POST', '/login', { password: $('login-password').value });
-    $('login-password').value = '';
-    showPanel();
-  } catch (err) {
-    $('login-error').textContent = err.message;
-    $('login-error').hidden = false;
-  }
+  await busy(e.target, async () => {
+    try {
+      await api('POST', '/login', { password: $('login-password').value });
+      $('login-password').value = '';
+      showPanel();
+    } catch (err) {
+      $('login-error').textContent = err.message;
+      $('login-error').hidden = false;
+    }
+  });
 });
 
 $('logout').onclick = async () => {
@@ -242,16 +271,18 @@ $('create-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   $('create-error').hidden = true;
   const name = $('create-name').value.trim();
-  try {
-    await api('POST', '/rooms', { name, password: $('create-password').value });
-    $('create-name').value = '';
-    $('create-password').value = '';
-    toast(`Room “${name}” created`);
-    refresh();
-  } catch (err) {
-    $('create-error').textContent = err.message;
-    $('create-error').hidden = false;
-  }
+  await busy(e.target, async () => {
+    try {
+      await api('POST', '/rooms', { name, password: $('create-password').value });
+      $('create-name').value = '';
+      $('create-password').value = '';
+      toast(`Room “${name}” created`);
+      refresh();
+    } catch (err) {
+      $('create-error').textContent = err.message;
+      $('create-error').hidden = false;
+    }
+  });
 });
 
 api('GET', '/session').then(showPanel, showLogin);

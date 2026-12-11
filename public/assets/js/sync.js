@@ -113,6 +113,8 @@ export function sameMovie(a, b) {
 }
 
 const MAX_EARLY_SUBS = 4;
+// Characters of shared subtitle text kept in all (one file may have 5 Mi): files past this are not taken.
+export const MAX_SUB_TOTAL = 16 * 1024 * 1024;
 
 export class MovieSync extends EventTarget {
   constructor({ mesh, signaling, player, selfId }) {
@@ -137,20 +139,28 @@ export class MovieSync extends EventTarget {
     this.blocked = false;
     this._selfUntil = 0; // media events before this time were caused by our own code
 
-    mesh.addEventListener('message', (e) => this._onMessage(e.detail.peer, e.detail.msg));
-    mesh.addEventListener('channel-open', (e) => this._hello(e.detail.peer));
+    this._applySeq = 0; // the latest _apply(); an older one that resumes after an await stops there
+    this._applying = false; // an _apply() is waiting for the player (an audio switch, play())
+    // Every listener goes with destroy(): the mesh and the player can outlive this MovieSync.
+    this._life = new AbortController();
+    const on = { signal: this._life.signal };
+    mesh.addEventListener('message', (e) => this._onMessage(e.detail.peer, e.detail.msg), on);
+    mesh.addEventListener('channel-open', (e) => this._hello(e.detail.peer), on);
     mesh.addEventListener('peer-removed', (e) => {
-      this.peerStatus.delete(e.detail.peer.id);
+      const id = e.detail.peer.id;
+      this.peerStatus.delete(id);
+      // Asked but never answered (it left mid-transfer): when it comes back, it may be asked again.
+      for (const asked of this.subAsked.values()) asked.delete(id);
       this._emit('status');
-    });
-    for (const ev of ['waiting', 'playing', 'canplay', 'seeked']) player.addEventListener(ev, () => this._sendStatus());
-    player.addEventListener('ended', () => this._sendStatus());
+    }, on);
+    for (const ev of ['waiting', 'playing', 'canplay', 'seeked']) player.addEventListener(ev, () => this._sendStatus(), on);
+    player.addEventListener('ended', () => this._sendStatus(), on);
     // System PiP windows (Safari, Firefox) toggle the <video> directly.
-    player.addEventListener('play', () => this._onMediaEvent('play'));
-    player.addEventListener('pause', () => this._onMediaEvent('pause'));
-    player.addEventListener('reloading', () => this.expectMediaChange(3000));
+    player.addEventListener('play', () => this._onMediaEvent('play'), on);
+    player.addEventListener('pause', () => this._onMediaEvent('pause'), on);
+    player.addEventListener('reloading', () => this.expectMediaChange(3000), on);
     // The browser's own controls (system PiP, iPhone full screen) can seek too: share it, or drift correction undoes it.
-    player.addEventListener('seeking', () => this._onNativeSeek());
+    player.addEventListener('seeking', () => this._onNativeSeek(), on);
     this._timer = setInterval(() => this._tick(), 500);
   }
 
@@ -180,7 +190,11 @@ export class MovieSync extends EventTarget {
     if (!p.loaded || !this.fileMatches || v.ended || v.seeking) return;
     // A hidden tab (e.g. iOS backgrounding) may pause media by itself; only
     // trust events while the user can actually see or use the video.
-    const watching = document.visibilityState === 'visible' || document.pictureInPictureElement === v || !('pictureInPictureEnabled' in document);
+    // Without the Picture-in-Picture API (Firefox) a hidden page may still show the video in the browser's own PiP
+    // window, so its events count; but not on a phone, where hidden means the app was left (Firefox for Android
+    // pauses then, and that must not pause the film for everyone).
+    const noPipApi = !('pictureInPictureEnabled' in document) && !globalThis.matchMedia?.('(pointer: coarse)').matches;
+    const watching = document.visibilityState === 'visible' || document.pictureInPictureElement === v || noPipApi;
     if (!watching) return;
     if (kind === 'pause' && !this.state.paused) this.pause();
     else if (kind === 'play' && this.state.paused) this.play();
@@ -197,7 +211,8 @@ export class MovieSync extends EventTarget {
   /** Where the movie should be right now according to the shared state. */
   expectedPosition(s = this.state) {
     if (s.paused) return s.pos;
-    const t = s.pos + (this.now() - s.at) / 1000;
+    // Never before the start: our clock may lag the sender's (before it is synced), or `at` lies in the future.
+    const t = Math.max(0, s.pos + (this.now() - s.at) / 1000);
     const d = s.movie?.duration;
     return d ? Math.min(t, d) : t;
   }
@@ -322,6 +337,14 @@ export class MovieSync extends EventTarget {
     this._emit('state');
   }
 
+  /** Characters of shared subtitle text we hold (shown or arrived early). */
+  _subChars() {
+    let n = 0;
+    for (const e of this.subTexts.values()) n += e.text.length;
+    for (const e of this.subEarly.values()) n += e.text.length;
+    return n;
+  }
+
   _addSubText(entry) {
     this.subTexts.set(entry.id, entry);
     this.player.addExternalSubtitle(entry.id, entry.name, entry.text);
@@ -366,7 +389,17 @@ export class MovieSync extends EventTarget {
 
   // ---- applying the shared state to the local player ------------------------------
   async _apply(force) {
-    const s = this.state;
+    const token = ++this._applySeq;
+    try {
+      this._applying = true;
+      await this._applyNow(force, token);
+    } finally {
+      if (token === this._applySeq) this._applying = false;
+    }
+  }
+
+  async _applyNow(force, token) {
+    let s = this.state;
     const p = this.player;
     if (!this.fileMatches || !p.loaded) return;
 
@@ -374,6 +407,10 @@ export class MovieSync extends EventTarget {
       this.expectMediaChange(1000);
       await p.setAudioTrack(s.audio);
       this.expectMediaChange(1000);
+      // The switch took a while: a newer _apply() runs for whatever changed meanwhile, and this one stops here.
+      if (token !== this._applySeq) return;
+      s = this.state;
+      if (!this.fileMatches || !p.loaded) return;
     }
     const want = this.subtitle;
     const subId = want && p.subtitles.has(want) ? want : null;
@@ -382,19 +419,27 @@ export class MovieSync extends EventTarget {
     const target = this.expectedPosition();
     const diff = p.time - target;
     if (s.paused) {
-      this.expectMediaChange();
-      if (!p.paused) p.pause();
+      if (!p.paused) {
+        this.expectMediaChange();
+        p.pause();
+      }
       p.playbackRate = 1;
       if (Math.abs(diff) > 0.15 || force) {
-        if (Math.abs(diff) > 0.03) p.seek(target);
+        if (Math.abs(diff) > 0.03) {
+          this.expectMediaChange();
+          p.seek(target);
+        }
       }
       return;
     }
     const d = s.movie?.duration || p.duration;
     if (d && target >= d - 0.25) {
-      // Movie is over for everyone.
-      this.expectMediaChange();
-      if (!p.paused) p.pause();
+      // Movie is over for everyone. (Only a real pause is announced: announcing one every tick would make the
+      // player's own Play buttons, e.g. in PiP, look like ours and be ignored.)
+      if (!p.paused) {
+        this.expectMediaChange();
+        p.pause();
+      }
       return;
     }
     if (Math.abs(diff) > (force ? 0.3 : DRIFT_SEEK)) this._seekTo(target + this.seekLatency);
@@ -402,8 +447,10 @@ export class MovieSync extends EventTarget {
       this.expectMediaChange();
       try {
         await p.play();
+        if (token !== this._applySeq) return;
         this.blocked = false;
       } catch (err) {
+        if (token !== this._applySeq) return;
         if (err?.name === 'NotAllowedError') {
           this.blocked = true;
           this._emit('blocked');
@@ -454,7 +501,9 @@ export class MovieSync extends EventTarget {
     const p = this.player;
     if (!this.fileMatches || !p.loaded || this._nativeSeekTimer) return;
     if (s.paused || p.paused || p.video.seeking || p.video.readyState < 3) {
-      if (!s.paused && p.paused && !this.blocked) this._apply(false);
+      // Resume a player that stopped while the room plays; not while an _apply() still waits for it, and not at the
+      // end of the film (our copy may end a little before the duration the room has: that would replay its end).
+      if (!s.paused && p.paused && !this.blocked && !this._applying && !this.atEnd()) this._apply(false);
       if (p.playbackRate !== 1) p.playbackRate = 1;
       return;
     }
@@ -536,6 +585,11 @@ export class MovieSync extends EventTarget {
       case 'sub-file': {
         if (typeof msg.id !== 'string' || !msg.id || msg.id.length > 100 || typeof msg.text !== 'string' || this.subTexts.has(msg.id)) return;
         if (msg.text.length > 5 * 1024 * 1024) return;
+        if (this._subChars() + msg.text.length > MAX_SUB_TOTAL) {
+          if (!this._subFullWarned) console.warn('Shared subtitle files: over the total size kept, ignoring', msg.id);
+          this._subFullWarned = true;
+          return;
+        }
         const entry = { id: msg.id, name: String(msg.name || 'Subtitles').slice(0, 120), text: msg.text };
         if (!this.state.subFiles.some((f) => f.id === entry.id)) {
           // Not shared (yet): the state listing it usually follows right away. Keep a few, not every file a peer sends.
@@ -554,6 +608,8 @@ export class MovieSync extends EventTarget {
   }
 
   destroy() {
+    this._life.abort();
+    this._applySeq++; // an _apply() still waiting stops when it resumes
     clearInterval(this._timer);
     clearTimeout(this._nativeSeekTimer);
     if (this._onSeeked) this.player.removeEventListener('seeked', this._onSeeked);

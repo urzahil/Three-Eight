@@ -972,15 +972,31 @@ export class Swarm extends EventTarget {
     return (async () => {
       const [a, b] = this._bounds(film, p);
       const res = await film.server(a, b - 1, sig);
+      const discard = () => res.body?.cancel?.().catch?.(noop); // a body we will not read: don't download it
       if (res.status !== 206 && !(res.status === 200 && a === 0 && b === film.size)) {
-        if (res.status === 200) throw new RemoteError('The server ignored the byte range request, so this file cannot be streamed.', { status: 200, permanent: true });
+        if (res.status === 200) {
+          discard();
+          throw new RemoteError('The server ignored the byte range request, so this file cannot be streamed.', { status: 200, permanent: true });
+        }
         let body = null;
         try {
           if (Number(res.headers.get('content-length') || 0) < 65536) body = await res.arrayBuffer();
+          else discard();
         } catch {
           /* the status alone says enough */
         }
         throw new ServerReply(res, body);
+      }
+      const cr = res.status === 206 ? res.headers?.get?.('content-range') : null;
+      if (cr != null) {
+        // The bytes we asked for, of a file of the size we know: anything else is another file (it was replaced) or a
+        // proxy that mixed up ranges, and would be stored as this film's piece. (RemoteFile checks the same, but only
+        // sees the header _request() makes.)
+        const m = /^\s*bytes (\d+)-(\d+)\/(\d+|\*)\s*$/i.exec(cr);
+        if (!m || Number(m[1]) !== a || Number(m[2]) !== b - 1 || (m[3] !== '*' && Number(m[3]) !== film.size)) {
+          discard();
+          throw new RemoteError('The server sent another part of the file than the one asked for.', { status: 206 });
+        }
       }
       const data = new Uint8Array(await res.arrayBuffer());
       if (data.length !== b - a) throw new RemoteError('The download was cut short.', { status: res.status });

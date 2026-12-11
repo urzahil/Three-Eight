@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './browser-globals.mjs';
-import { cleanState, emptyState, MovieSync, sameMovie } from '../public/assets/js/sync.js';
+import { cleanState, emptyState, MovieSync, sameMovie, MAX_SUB_TOTAL } from '../public/assets/js/sync.js';
 
 const good = (over = {}) => ({ seq: 3, by: 'peer-aaaaaaaa', movie: { name: 'A.mkv', size: 100, duration: 60 }, paused: false, pos: 12.5, at: 1700000000000, audio: 1, sub: 'e0', subFiles: [{ id: 'x1', name: 'a.srt' }], ...over });
 
@@ -481,4 +481,117 @@ test('a seek never goes past the end of the film', () => {
   sync.seek(1234);
   assert.equal(sync.state.pos, 1234);
   sync.destroy();
+});
+
+// ---- fixes: position before the start, departed peers, subtitle budget, overlapping applies, the end, phones ------
+
+test('expectedPosition is never negative (our clock behind the sender\'s, or `at` in the future)', () => {
+  const { sync } = makeSync(1700000000000);
+  const s = cleanState(good({ paused: false, pos: 2, at: 1700000010000 })); // 10 s in our future
+  assert.equal(sync.expectedPosition(s), 0);
+  sync.destroy();
+});
+
+test('a peer that left mid-transfer is asked again for a subtitle file when it comes back', (t) => {
+  const { sync } = subSync(t);
+  const sent = [];
+  const a = { id: 'peer-aaaaaaaa', send: (m) => sent.push(m) };
+  sync._onMessage(a, { type: 'sync-state', state: good() }); // lists x1: asked of a
+  sync.mesh.dispatchEvent(new CustomEvent('peer-removed', { detail: { peer: a } }));
+  sync._onMessage(a, { type: 'sync-state', state: good() }); // a is back with the same state
+  assert.deepEqual(sent.filter((m) => m.type === 'sub-request').map((m) => m.id), ['x1', 'x1']);
+});
+
+test('shared subtitle files are bounded in total, not only one by one', (t) => {
+  const { sync, player, peer } = subSync(t);
+  const files = Array.from({ length: 6 }, (_, i) => ({ id: 'f' + i, name: i + '.srt' }));
+  sync._onMessage(peer, { type: 'sync-state', state: good({ subFiles: files, sub: null }) });
+  const big = 'x'.repeat(5 * 1024 * 1024);
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const f of files) sync._onMessage(peer, { type: 'sub-file', id: f.id, name: f.name, text: big });
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(player.subs.size, Math.floor(MAX_SUB_TOTAL / big.length));
+  assert(sync._subChars() <= MAX_SUB_TOTAL);
+});
+
+/** A loaded, matching player whose audio switch waits until `finish()` is called. */
+function slowAudioSync(t) {
+  const r = loadedSync(t);
+  const { player } = r;
+  const pending = [];
+  player.setAudioTrack = (i) => new Promise((resolve) => pending.push(() => { player.audioIndex = i; resolve(); }));
+  player.paused = true;
+  player.duration = 60;
+  player.video = { readyState: 4, seeking: false, ended: false };
+  return { ...r, finish: () => { for (const f of pending.splice(0)) f(); } };
+}
+
+test('an _apply() that waited for an audio switch stops when the state changed meanwhile', async (t) => {
+  const { sync, player, peer, finish } = slowAudioSync(t);
+  let plays = 0;
+  player.play = async () => { plays++; };
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 4, audio: 0, paused: false, at: 1000 }) }); // play
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 5, audio: 0, paused: true, pos: 40 }) }); // then pause
+  finish();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(plays, 0, 'the room paused meanwhile: the older apply must not start playback');
+});
+
+test('_tick does not start an _apply() while one still waits for the player', async (t) => {
+  const { sync, player, peer, finish } = slowAudioSync(t);
+  let applies = 0;
+  const real = sync._applyNow.bind(sync);
+  sync._applyNow = (...a) => { applies++; return real(...a); };
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 4, audio: 0, paused: false, at: 1000 }) });
+  for (let i = 0; i < 5; i++) sync._tick();
+  assert.equal(applies, 1);
+  finish();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(sync._applying, false);
+});
+
+test('at the end of the film the room keeps "playing", but the player is not restarted nor its Play buttons muted', (t) => {
+  const { sync, player, peer } = loadedSync(t);
+  player.paused = true;
+  player.video = { readyState: 4, seeking: false, ended: true };
+  player.duration = 59.9; // our copy is a little shorter than the room's 60 s
+  player.time = 59.9;
+  let applies = 0;
+  sync._apply = () => { applies++; };
+  sync.state = { ...sync.state, paused: false, pos: 60, at: 1000 };
+  sync._selfUntil = 0;
+  for (let i = 0; i < 5; i++) sync._tick();
+  assert.equal(applies, 0, 'no replay of the last frames every tick');
+  void peer;
+});
+
+test('a Firefox phone that leaves the browser does not pause the film for everyone', (t) => {
+  const { sync, player } = loadedSync(t);
+  player.video = { readyState: 4, seeking: false, ended: false };
+  sync.state = { ...sync.state, paused: false };
+  const saved = { document: globalThis.document, matchMedia: globalThis.matchMedia };
+  t.after(() => Object.assign(globalThis, saved));
+  globalThis.document = { visibilityState: 'hidden', pictureInPictureElement: null }; // no pictureInPictureEnabled
+  let paused = 0;
+  sync.pause = () => { paused++; };
+  sync._selfUntil = 0;
+  globalThis.matchMedia = () => ({ matches: true }); // a touch screen
+  sync._onMediaEvent('pause');
+  assert.equal(paused, 0, 'a phone: hidden means the app was left');
+  globalThis.matchMedia = () => ({ matches: false }); // desktop Firefox: its own PiP window may be showing the video
+  sync._onMediaEvent('pause');
+  assert.equal(paused, 1);
+});
+
+test('destroy() removes the listeners on the mesh and the player', () => {
+  const { sync } = makeSync();
+  let handled = 0;
+  sync._onMessage = () => { handled++; };
+  sync.destroy();
+  sync.mesh.dispatchEvent(new CustomEvent('message', { detail: { peer, msg: { type: 'sync-state' } } }));
+  assert.equal(handled, 0);
 });

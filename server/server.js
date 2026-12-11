@@ -1055,15 +1055,18 @@ async function handleApi(req, res, url) {
     // Logging in again and again (a script) must not grow the map without bound: the oldest sessions go first.
     while (adminSessions.size >= MAX_ADMIN_SESSIONS) adminSessions.delete(adminSessions.keys().next().value);
     adminSessions.set(token, Date.now() + ADMIN_SESSION_MS);
-    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ADMIN_SESSION_MS / 1000}${isHttps(req) ? '; Secure' : ''}`;
+    // Only the admin API needs it: no other request of the site carries it.
+    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${isHttps(req) ? '; Secure' : ''}`;
     return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
   }
 
   if (action === 'logout' && req.method === 'POST') {
     req.resume(); // the body is not needed
     adminSessions.delete(parseCookies(req).te_admin);
+    const secure = isHttps(req) ? '; Secure' : '';
     return sendJson(res, 200, { ok: true }, {
-      'Set-Cookie': `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isHttps(req) ? '; Secure' : ''}`,
+      // Also the cookie of an older version, which was set for the whole site.
+      'Set-Cookie': [`te_admin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0${secure}`, `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`],
     });
   }
 
@@ -1567,7 +1570,15 @@ function originAllowed(req) {
   }
   if (ALLOWED_ORIGINS.has(o.origin)) return true;
   const host = String(req.headers.host || '').toLowerCase();
-  if (host && o.host === host) return true;
+  if (host && o.host === host) {
+    // A page of this very host, but only one served over http(s), and over the scheme this connection came by
+    // when that is known: our own TLS, or what a trusted proxy says. (Without either, a TLS-terminating proxy we
+    // are not told about may sit in front: both schemes are taken then.)
+    if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
+    const said = TRUSTED_HOPS > 0 && forwardedValue(req, 'x-forwarded-proto') !== '';
+    if (req.socket.encrypted || said) return o.protocol === (isHttps(req) ? 'https:' : 'http:');
+    return true;
+  }
   if (TRUSTED_HOPS > 0) {
     // nginx's "proxy_set_header Host $host" drops the port, so behind a trusted proxy the hostname alone may have to
     // match. Not any scheme or port, though: the scheme must be the one the proxy says it received (https <-> forwarded

@@ -1520,6 +1520,8 @@ test('WebSocket upgrades from foreign origins are refused', async () => {
   assert.match(await open(`http://${host}.evil.net`), /403/, 'a host that merely starts the same');
   assert.match(await open('null'), /403/);
   assert.match(await open('not a url'), /403/);
+  assert.match(await open(`foo://${host}`), /403/, 'same host, but not a web page');
+  assert.match(await open(`chrome-extension://${host}`), /403/);
   s.stop();
 });
 
@@ -1555,6 +1557,9 @@ test('Origin vs Host: strict host:port normally, hostname only behind a trusted 
   assert.match(await open2('http://x.example.com', 'x.example.com:8443', 'https'), /403/, 'scheme differs from forwarded proto');
   assert.match(await open2('https://x.example.com', 'x.example.com:8443'), /403/, 'https origin, but the proxy did not say https');
   assert.match(await open2('http://x.example.com:80', 'x.example.com:8443', 'https'), /403/, 'http origin on an https connection');
+  assert.match(await open2('http://x.example.com:8443', 'x.example.com:8443', 'https'), /403/, 'exact host, but http while the proxy says https');
+  assert.match(await open2('https://x.example.com:8443', 'x.example.com:8443', 'http'), /403/, 'exact host, but https while the proxy says http');
+  assert.strictEqual(await open2('https://x.example.com:8443', 'x.example.com:8443'), true, 'exact host, the proxy says nothing: either scheme');
   assert.match(await open2('https://127.0.0.1', 'evil.com@127.0.0.1', 'https'), /403/, 'userinfo trick in Host');
   assert.match(await open2('https://evil.com', 'evil.com/x', 'https'), /403/, 'slash in Host');
   assert.match(await open2('https://evil.com', 'evil.com @a', 'https'), /403/, 'whitespace in Host');
@@ -2283,11 +2288,15 @@ test('admin logout behind a TLS proxy clears a Secure cookie and ends the sessio
   const tls = { 'content-type': 'application/json', 'X-Forwarded-Proto': 'HTTPS' };
   const login = await fetch(s.base + '/api/admin/login', { method: 'POST', headers: tls, body: JSON.stringify({ password: 'admin-pw-for-tests' }) });
   assert.match(login.headers.get('set-cookie'), /; Secure/);
+  assert.match(login.headers.get('set-cookie'), /; Path=\/api\/admin;/, 'sent only to the admin API');
   const ck = login.headers.get('set-cookie').split(';')[0];
   assert.strictEqual((await fetch(s.base + '/api/admin/rooms', { headers: { cookie: ck } })).status, 200);
   const out = await fetch(s.base + '/api/admin/logout', { method: 'POST', headers: { ...tls, cookie: ck }, body: '{}' });
   assert.strictEqual(out.status, 200);
-  assert.match(out.headers.get('set-cookie'), /^te_admin=;.*Max-Age=0; Secure$/);
+  assert.deepEqual(out.headers.getSetCookie(), [
+    'te_admin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0; Secure',
+    'te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure', // an older version's site-wide cookie
+  ]);
   assert.strictEqual((await fetch(s.base + '/api/admin/rooms', { headers: { cookie: ck } })).status, 401);
   s.stop();
 });

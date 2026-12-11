@@ -1572,3 +1572,30 @@ test('cues: pending requests end when the film closes or the friend leaves, not 
   net.closeAll();
   net2.closeAll();
 });
+
+test('a server piece whose Content-Range is not the range asked for is refused, not stored', async () => {
+  const net = new Net();
+  const data = makeData(2 * P);
+  const a = net.node('a');
+  let cancelled = 0;
+  const shifted = async (start, end) => {
+    const body = new ReadableStream({ pull(c) { c.enqueue(new Uint8Array(data.subarray(start, end + 1))); c.close(); }, cancel() { cancelled++; } });
+    return new Response(body, { status: 206, headers: { 'Content-Range': `bytes ${start + 1}-${end + 1}/${data.length}` } });
+  };
+  const rf = driveFile(a.swarm, data, shifted);
+  rf.swarm.activate();
+  await assert.rejects(read(rf, 0, P), /another part/);
+  assert.equal(a.swarm.film.store.peek(0, P), null, 'nothing stored');
+  assert(cancelled >= 1, 'the body was not downloaded');
+  // the total of another file
+  const other = async (start, end) => new Response(data.subarray(start, end + 1), { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${data.length + 5}` } });
+  const rf2 = driveFile(net.node('b').swarm, data, other);
+  rf2.swarm.activate();
+  await assert.rejects(read(rf2, 0, P), /another part/);
+  // the right one, also with an unknown total
+  const ok = async (start, end) => new Response(data.subarray(start, end + 1), { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/*` } });
+  const rf3 = driveFile(net.node('c').swarm, data, ok);
+  rf3.swarm.activate();
+  assert((await read(rf3, 0, P)).equals(data.subarray(0, P)));
+  net.closeAll();
+});
