@@ -8,6 +8,10 @@ import { $, store, toast, setIcon, setLabel, fmtTime, fmtSize, randomId, hashTex
 
 // How long a click on the picture waits for a second click before it plays or pauses (see _initVideoClicks).
 const DOUBLE_CLICK_MS = 300;
+// The movie's controls hide this long after the film starts, or after the mouse last moved near them.
+const CONTROLS_HIDE_MS = 3000;
+// How far above the controls a mouse still brings them back (the area is at least the picture's bottom fifth).
+const CONTROLS_ZONE_MARGIN_PX = 40;
 
 /**
  * Subtitle file bytes as { text, note }: Unicode as such, an older code page as set in Settings or, by default,
@@ -97,21 +101,56 @@ export class Movie {
     this._initSeekBar();
     this._initMenus();
 
-    // Hide controls when idle.
+    // While the film plays, the controls hide CONTROLS_HIDE_MS after it starts or after they were last wanted. A
+    // mouse brings them back only near the bottom of the picture, where they are, and keeps them while it rests
+    // there; anywhere else it only shows the cursor again. A touch (tap), a click, a pause or keyboard focus on a
+    // control shows them wherever it is.
+    let atBottom = false; // the mouse is over the controls' area
+    const nearControls = (e) => {
+      const r = box.getBoundingClientRect();
+      const controls = box.querySelector('.movie-controls');
+      return e.clientY >= r.bottom - Math.max((controls?.offsetHeight || 0) + CONTROLS_ZONE_MARGIN_PX, r.height * 0.2);
+    };
     const hide = () => {
       clearTimeout(this._idleTimer);
-      if (!p.paused && !box.querySelector('.menu:not([hidden])')) box.classList.add('idle');
+      if (this.left || p.paused || box.querySelector('.menu:not([hidden])')) return;
+      if (atBottom) {
+        this._idleTimer = setTimeout(hide, CONTROLS_HIDE_MS); // the mouse is on them: check again later
+        return;
+      }
+      box.classList.add('idle');
     };
     const wake = () => {
       box.classList.remove('idle');
       clearTimeout(this._idleTimer);
       if (this.left) return;
-      this._idleTimer = setTimeout(hide, 3000);
+      this._idleTimer = setTimeout(hide, CONTROLS_HIDE_MS);
+    };
+    const showCursor = () => {
+      box.classList.remove('cursor-idle');
+      clearTimeout(this._cursorTimer);
+      if (this.left) return;
+      this._cursorTimer = setTimeout(() => {
+        if (!p.paused && !atBottom) box.classList.add('cursor-idle');
+      }, CONTROLS_HIDE_MS);
     };
     this._hideMovieControls = hide;
-    box.addEventListener('pointermove', wake);
+    box.addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return; // a tap is a pointerdown (below)
+      atBottom = nearControls(e);
+      showCursor();
+      if (atBottom) wake();
+    });
+    box.addEventListener('pointerleave', () => {
+      atBottom = false;
+    });
     box.addEventListener('pointerdown', wake);
-    p.addEventListener('pause', wake);
+    box.addEventListener('focusin', wake);
+    p.addEventListener('pause', () => {
+      wake();
+      showCursor();
+    });
+    p.addEventListener('play', wake);
 
     // Player events
     p.addEventListener('tracks', () => this._renderMenus());

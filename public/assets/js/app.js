@@ -435,6 +435,7 @@ class Room {
     clearInterval(this._timeTimer);
     clearTimeout(this._movieNoteTimer);
     clearTimeout(this._idleTimer);
+    clearTimeout(this._cursorTimer);
     try {
       this.lock?.release();
     } catch {

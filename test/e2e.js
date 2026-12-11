@@ -12,10 +12,10 @@ const ROOM = 'e2e-' + Date.now().toString(36);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function ctl(page, sel) {
-  // Movie controls auto-hide; move the mouse over the player first.
+  // Movie controls auto-hide; move the mouse to the bottom of the player (where they are) first.
   const box = await page.locator('#movie-box').boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
-  await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 3);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 10);
+  await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height - 10);
   await page.click(sel);
 }
 

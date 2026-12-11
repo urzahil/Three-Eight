@@ -42,8 +42,8 @@ function fillFakeGoogle(g) {
 // ---- helpers (same style as e2e.js) ---------------------------------------------------------
 async function ctl(page, sel) {
   const box = await page.locator('#movie-box').boundingBox();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
-  await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height / 3);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 10);
+  await page.mouse.move(box.x + box.width / 2 + 5, box.y + box.height - 10);
   await page.click(sel);
 }
 const waitFor = (page, fn, arg, timeout = 20000) => page.waitForFunction(fn, arg, { timeout, polling: 200 });
