@@ -29,9 +29,9 @@ const FILM_HIGH = 1024 * 1024;
 const FILM_LOW = 256 * 1024;
 // Film bytes that may wait in one peer's queue. The swarm serves a few pieces of 1 MiB at once per friend (and
 // waits for them to leave the queue before it takes more); this is the hard limit behind that.
+export const MAX_FILM_QUEUED = 16 * 1024 * 1024;
 // ICE candidates kept while the remote description is not set yet.
 const MAX_PENDING_CANDIDATES = 128;
-export const MAX_FILM_QUEUED = 16 * 1024 * 1024;
 
 // Rebuilding a link: at most MAX_REBUILDS in a row without the channel opening, at least MIN_REBUILD_MS apart.
 const MAX_REBUILDS = 6;
@@ -182,7 +182,8 @@ export class ChunkSender {
     if (s.length <= CHUNK && !this.queue.length && this.dc.bufferedAmount <= DATA_HIGH) {
       try {
         this.dc.send(s);
-      } catch {
+      } catch (err) {
+        console.warn('data channel send failed', err);
         this.clear();
         return false;
       }
@@ -210,7 +211,8 @@ export class ChunkSender {
       const m = this.queue[0];
       try {
         dc.send(m.mid === null ? m.s : JSON.stringify({ type: '_chunk', mid: m.mid, i: m.i, n: m.n, d: m.s.slice(m.i * CHUNK, (m.i + 1) * CHUNK) }));
-      } catch {
+      } catch (err) {
+        console.warn(`data channel send failed: ${this.queue.length} queued messages dropped`, err);
         this.clear();
         return;
       }
@@ -360,8 +362,8 @@ class Peer {
     // the camera on/off later is just a replaceTrack() — no renegotiation.
     this.audioTx = pc.addTransceiver('audio', { direction: 'sendonly', streams: [mesh.outStream] });
     this.videoTx = pc.addTransceiver('video', { direction: 'sendonly', streams: [mesh.outStream] });
-    this.audioTx.sender.replaceTrack(mesh.tracks.audio || null);
-    this.videoTx.sender.replaceTrack(mesh.tracks.video || null);
+    this.audioTx.sender.replaceTrack(mesh.tracks.audio || null).catch(() => {});
+    this.videoTx.sender.replaceTrack(mesh.tracks.video || null).catch(() => {});
     // The screen gets its transceiver the first time we share (a renegotiation), so a room where nobody shares
     // has no extra media section. A link built during a share starts with it.
     this.screenTx = null;
@@ -437,9 +439,14 @@ class Peer {
       if (pc.signalingState === 'stable' && !this.closed) this.mesh._applyBitrates();
     };
     pc.onnegotiationneeded = async () => {
+      if (this.closed) return;
       try {
         this.makingOffer = true;
+        // Set before the await: the signaling state is already have-local-offer while it runs, and an offer of
+        // theirs in that moment must not find an offer time of 0 (or an old one) and think ours long lost.
+        this.offerSentAt = Date.now();
         await pc.setLocalDescription();
+        if (this.closed) return;
         if (pc.localDescription?.type === 'offer') this.offerSentAt = Date.now();
         mesh.signaling.signal(id, { description: pc.localDescription, conn: this.connId });
       } catch (err) {
@@ -456,8 +463,13 @@ class Peer {
     this._attempts = 0;
     const watchdog = () => {
       this._watchdog = setTimeout(() => {
-        if (pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
-        if (++this._attempts > 4) return;
+        this._watchdog = 0;
+        if (this.closed || pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
+        if (++this._attempts > 4) {
+          // Never got the data channel open: ICE restarts did not help, a fresh connection may (rate-limited).
+          if (!this.open && this.dc.readyState !== 'open') this.mesh._channelClosed(this);
+          return;
+        }
         if (pc.signalingState === 'have-local-offer') {
           // Our offer (first or ICE restart) got no answer: lost on the way, e.g. while a socket reconnected. restartIce() does nothing
           // until the negotiation is over, so send the same offer again: answering it twice is harmless.
@@ -473,9 +485,21 @@ class Peer {
       }, 8000 + this._attempts * 4000);
     };
     watchdog();
+    this._rearmWatchdog = () => {
+      if (this._watchdog || this.closed) return;
+      this._attempts = 0;
+      watchdog();
+    };
     pc.onconnectionstatechange = () => {
+      if (this.closed) return;
       const s = pc.connectionState;
       this.mesh._emit('peer-state', { peer: this, state: s });
+      // A link that worked and drops (network change): the watchdog stopped once it was up, so start it again.
+      if (s === 'disconnected' || s === 'failed') this._rearmWatchdog();
+      if ((s === 'failed' || s === 'closed') && this.orphaned) {
+        this.mesh.removePeer(this.id); // gone while we were offline: nothing to restore
+        return;
+      }
       if (s === 'failed') {
         try {
           pc.restartIce();
@@ -520,20 +544,24 @@ class Peer {
 
   _preferCodecs(tx = this.videoTx) {
     // Prefer VP8/H.264 for video (hardware support everywhere), Opus for audio.
-    try {
-      const caps = RTCRtpReceiver.getCapabilities?.('video');
-      if (caps && tx.setCodecPreferences) {
-        const rank = (c) => (/vp8/i.test(c.mimeType) ? 0 : /h264/i.test(c.mimeType) ? 1 : /vp9/i.test(c.mimeType) ? 2 : 3);
-        const codecs = [...caps.codecs].sort((a, b) => rank(a) - rank(b));
-        tx.setCodecPreferences(codecs);
+    if (!tx.setCodecPreferences) return;
+    const rank = (c) => (/vp8/i.test(c.mimeType) ? 0 : /h264/i.test(c.mimeType) ? 1 : /vp9/i.test(c.mimeType) ? 2 : 3);
+    // Our video transceivers only send, so the codecs this browser can send are the ones to list. Some browsers
+    // (older Chrome) only accept the receiver's list, and a device that can decode a codec it cannot encode (AV1,
+    // HEVC) makes the receiver's list fail elsewhere: try the sender's first, then the receiver's.
+    for (const Kind of [globalThis.RTCRtpSender, globalThis.RTCRtpReceiver]) {
+      try {
+        const caps = Kind?.getCapabilities?.('video');
+        if (!caps) continue;
+        tx.setCodecPreferences([...caps.codecs].sort((a, b) => rank(a) - rank(b)));
+        return;
+      } catch {
+        /* this list was refused: try the next, else keep the defaults */
       }
-    } catch {
-      /* not supported, use defaults */
     }
   }
 
   handleSignal(data) {
-    if (data.description && data.conn) this.remoteConn = data.conn;
     // Process signaling messages strictly in order.
     this._queue = (this._queue || Promise.resolve()).then(() => this._handleSignal(data));
     return this._queue;
@@ -549,6 +577,8 @@ class Peer {
         const collision = d.type === 'offer' && !readyForOffer;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
+        // From now on this is the connection of theirs we negotiate with: candidates of any other one are dropped.
+        if (data.conn) this.remoteConn = data.conn;
         this.settingRemoteAnswer = d.type === 'answer';
         await pc.setRemoteDescription(d);
         this.settingRemoteAnswer = false;
@@ -628,6 +658,7 @@ class Peer {
   close() {
     this.closed = true;
     clearTimeout(this._restartTimer);
+    clearTimeout(this._rebuildTimer);
     clearTimeout(this._watchdog);
     clearTimeout(this._staleCheck);
     clearInterval(this._sweepTimer);
@@ -708,6 +739,8 @@ export class Mesh extends EventTarget {
     this.names = new Map();
     signaling.addEventListener('peer-joined', (e) => {
       this.names.set(e.detail.id, e.detail.name);
+      const known = this.peers.get(e.detail.id);
+      if (known) known.orphaned = false; // a member again
       this._emit('peer-announced', { id: e.detail.id, name: e.detail.name });
     });
     signaling.addEventListener('peer-left', (e) => this.removePeer(e.detail.id));
@@ -726,8 +759,10 @@ export class Mesh extends EventTarget {
         // theirs is gone, and its description could never be applied to ours), or one our link cannot take:
         // only a fresh RTCPeerConnection of ours can get the negotiated channels open again.
         peer = this._rebuildLimited(from);
-      } else if (data.candidate && conn && peer.remoteConn && conn !== peer.remoteConn) {
-        return; // a candidate for a connection of theirs that this link does not (or no longer) negotiate with
+      } else if (data.description?.type !== 'offer' && conn && peer.remoteConn && conn !== peer.remoteConn) {
+        // An answer or a candidate of a connection of theirs that this link does not (or no longer) negotiate with:
+        // a late answer from an old one would otherwise make us drop every candidate of the current one.
+        return;
       }
       if (peer) peer.handleSignal(data);
     });
@@ -741,8 +776,15 @@ export class Mesh extends EventTarget {
         if (!have) this.addPeer(p.id, p.name);
         else if (!this._linkHealthy(have)) this.rebuildPeer(p.id, p.name); // we initiate, as a newcomer does
       }
-      for (const [id, peer] of this.peers) {
-        if (!ids.has(id) && peer.pc.connectionState !== 'connected') this.removePeer(id);
+      for (const [id, peer] of [...this.peers]) {
+        if (ids.has(id)) {
+          peer.orphaned = false;
+          continue;
+        }
+        // Not in the room any more. A link that still works is kept for now (the server may just not list them
+        // yet), but marked: when it drops, the peer is removed instead of rebuilt.
+        if (peer.pc.connectionState !== 'connected') this.removePeer(id);
+        else peer.orphaned = true;
       }
     });
     this._attempts = new Map(); // peerId -> rebuilds since its data channel was last open
@@ -783,8 +825,8 @@ export class Mesh extends EventTarget {
   _needsFreshPeer(peer) {
     if (peer.dc.readyState === 'closed') return true;
     const pc = peer.pc;
-    if (peer.open || peer.polite || pc.signalingState !== 'have-local-offer' || pc.remoteDescription) return false;
-    const wait = OFFER_STALE_MS - (Date.now() - (peer.offerSentAt || 0));
+    if (peer.open || peer.polite || peer.makingOffer || pc.signalingState !== 'have-local-offer' || pc.remoteDescription) return false;
+    const wait = OFFER_STALE_MS - (Date.now() - (peer.offerSentAt ?? Date.now()));
     if (wait <= 0) return true;
     if (peer._staleCheck) return false; // one pending check is enough
     peer._staleCheck = setTimeout(() => {
@@ -828,10 +870,15 @@ export class Mesh extends EventTarget {
    */
   _channelClosed(peer) {
     const id = peer.id;
+    if (peer.orphaned) {
+      this.removePeer(id); // they left while we were offline: no one to rebuild the link with
+      return;
+    }
     const n = this._attemptCount(id);
     if (n >= MAX_REBUILDS) return; // keeps failing: leave it to the user (reload) instead of looping forever
     const delay = (this.selfId < id ? 1000 : 8000) * 2 ** Math.min(n, 3);
-    setTimeout(() => {
+    clearTimeout(peer._rebuildTimer);
+    peer._rebuildTimer = setTimeout(() => {
       if (this.peers.get(id) !== peer || peer.closed || peer.dc.readyState === 'open') return;
       if (!this.signaling.joined) return; // 'reconnected' sorts the peers out once we are back
       this._rebuildLimited(id);
