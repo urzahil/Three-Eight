@@ -2,9 +2,9 @@ import { Signaling } from './signaling.js';
 import { Mesh } from './mesh.js';
 import { MovieSync } from './sync.js';
 import { MoviePlayer } from './player/player.js';
-import { LocalMedia, AudioOutput, outputOptions, watchLevel, audioContext } from './media.js';
+import { LocalMedia, AudioOutput, inputOptions, optionFor, outputOptions, watchLevel, audioContext, closeAudioContext } from './media.js';
 import { Swarm } from './player/swarm.js';
-import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState } from './room/util.js';
+import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState, roomFromPath } from './room/util.js';
 import { bindThemeSelect } from './theme.js';
 import { Tiles } from './room/tiles.js';
 import { Toolbar } from './room/toolbar.js';
@@ -51,7 +51,7 @@ function resetSession() {
 // ---------------------------------------------------------------------------
 // Entry
 // ---------------------------------------------------------------------------
-const roomName = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
+const roomName = roomFromPath(location.pathname);
 
 // Installable app (PWA). Service workers need a secure context (HTTPS or localhost); elsewhere this is skipped.
 if ('serviceWorker' in navigator && window.isSecureContext) {
@@ -67,7 +67,9 @@ window.addEventListener('pageshow', (e) => {
 // Interface style pickers (start page, lobby, settings); a PiP window follows the change too.
 for (const select of document.querySelectorAll('select[data-theme-select]')) bindThemeSelect(select, () => [pipState.document]);
 
-if (!roomName) {
+if (roomName === null) {
+  showMessage('Room not found', 'This room link is not valid. Check the link with whoever invited you.');
+} else if (!roomName) {
   show('landing');
   // The installed app opens on "/": offer the room used last.
   $('landing-room').value = store.get('lastRoom', '');
@@ -160,16 +162,18 @@ async function startLobby(room) {
     if (!inLobby) return; // joined meanwhile: the room's Settings have their own lists
     for (const kind of ['audio', 'video']) {
       const sel = $(`lobby-${kind}-dev`);
-      sel.replaceChildren(...d[kind].map((dev, i) => new Option(dev.label || `${kind === 'audio' ? 'Microphone' : 'Camera'} ${i + 1}`, dev.deviceId)));
-      sel.value = media.currentDeviceId(kind);
+      const options = inputOptions(d[kind], kind === 'audio' ? 'Microphone' : 'Camera');
+      sel.replaceChildren(...options.map((o) => new Option(o.label, o.id)));
+      sel.value = optionFor(options, media.currentDeviceId(kind));
     }
     if (outputs) {
       const options = outputOptions(d.output);
-      if (chosenOutput && !options.some((o) => o.id === chosenOutput.id)) options.push(chosenOutput);
+      if (chosenOutput && !options.some((o) => o.id === optionFor(options, chosenOutput.id))) options.push(chosenOutput);
       const wanted = store.get('audioOutput', '');
       $('lobby-output-dev').replaceChildren(...options.map((o) => new Option(o.label, o.id)));
       // A saved choice that is not listed (unplugged) shows the default, which is what will play; it stays saved.
-      $('lobby-output-dev').value = options.some((o) => o.id === wanted) ? wanted : '';
+      const shown = optionFor(options, wanted);
+      $('lobby-output-dev').value = options.some((o) => o.id === shown) ? shown : '';
     }
   };
   const chooseOutput = (id) => store.set('audioOutput', id || null);
@@ -299,6 +303,9 @@ class Room {
     this.chatIds = new Set();
     this.unread = 0;
     this._mediaSession = false; // handlers registered for the loaded movie
+    // Ends with the room: every listener on document and window passes { signal: this.life } (see leave()).
+    this._life = new AbortController();
+    this.life = this._life.signal;
 
     this.mesh = new Mesh(signaling, id, iceServers);
     this.mesh.setTrack('audio', media.audioTrack);
@@ -390,11 +397,11 @@ class Room {
       showMessage('Opened in another tab', 'You joined this room again in another tab or window, so this one was disconnected. Rejoin to use this one instead.');
       this._offerRejoin();
     });
-    window.addEventListener('pagehide', () => this.leave(false));
+    window.addEventListener('pagehide', () => this.leave(false), { signal: this.life });
     this._wakeLock();
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') this._wakeLock();
-    });
+    }, { signal: this.life });
     this.initialized = true;
     if (!welcome.peers.length) this._systemMessage('You are the first one here. Click “Invite” to copy the room link.');
   }
@@ -423,9 +430,13 @@ class Room {
   leave(explicit, { keepDriveSession = false } = {}) {
     if (this.left) return;
     this.left = true;
+    this._life.abort(); // the listeners on document and window
+    this._resizeObserver?.disconnect();
     document.removeEventListener('keydown', this._onKeydown);
     document.removeEventListener('click', this._onDocClick);
     clearInterval(this._timeTimer);
+    clearTimeout(this._movieNoteTimer);
+    clearTimeout(this._idleTimer);
     try {
       this.lock?.release();
     } catch {
@@ -439,11 +450,13 @@ class Room {
     this.sync.destroy();
     this.screen?.destroy();
     this.player.unload();
+    this._syncMediaSession(); // nothing loaded now: drops the lock-screen handlers and the title
     this.swarm.destroy();
     this.mesh.close();
     this.media.stop();
     this.signaling.close();
     for (const t of this.tiles.values()) t.stopLevel?.();
+    closeAudioContext(); // after the level meters: they disconnect from it
     if (explicit) show('message');
   }
 }

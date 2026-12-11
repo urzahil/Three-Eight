@@ -114,21 +114,30 @@ export class MoviePlayer extends EventTarget {
     video.addEventListener('error', () => this._onVideoError());
     // The overlay can live in a Document Picture-in-Picture window while the
     // main tab is hidden (its rAF stops), so frames follow the overlay's window.
-    document.addEventListener('visibilitychange', () => this.kickRenderLoop());
+    this._runLoop = () => this.kickRenderLoop(); // one callback for every frame, not a new closure each time
+    document.addEventListener('visibilitychange', this._runLoop);
+    // While paused the loop rests: the text changes only when the picture moves (a seek) or playback resumes.
+    for (const ev of ['play', 'playing', 'pause', 'seeking', 'seeked', 'loadeddata']) video.addEventListener(ev, this._runLoop);
     this.kickRenderLoop();
   }
 
-  /** (Re)start the subtitle render loop on the window that owns the overlay. It runs only while a film is loaded. */
+  /**
+   * (Re)start the subtitle render loop on the window that owns the overlay. It draws the current text once, then
+   * keeps running only while a film with subtitles plays: paused, or without subtitles, it is kicked again by the
+   * video's events (play, seek), a change of subtitles or delay (_showCues), or the overlay moving to another window.
+   */
   kickRenderLoop() {
     this._stopRenderLoop();
     if (!this.file) return;
-    const run = () => this.kickRenderLoop();
+    const run = this._runLoop;
     try {
       this.renderer.update(this.time);
     } catch (err) {
       console.warn('Subtitle render failed', err);
     }
     const win = this.overlay.ownerDocument.defaultView;
+    this._renderWin = win; // the window the loop follows (the floating window while the movie is in it)
+    if (!this.renderer.cues.length || (this.video.paused && !this.video.seeking)) return;
     if (win && typeof win.requestAnimationFrame === 'function' && win.document.visibilityState === 'visible') {
       this._rafWin = win;
       this._raf = win.requestAnimationFrame(run);
@@ -155,6 +164,7 @@ export class MoviePlayer extends EventTarget {
     const cues = s ? s.cues : [];
     this.renderer.setCues(cues);
     this.nativeCaptions.set(cues, this.renderer.delay + (this.mode === 'mse' ? SHIFT : 0), immediate);
+    this.kickRenderLoop(); // the loop may be resting (paused, or there were no cues)
   }
 
   _emit(type, detail) {
@@ -383,6 +393,7 @@ export class MoviePlayer extends EventTarget {
       }
       if (loadToken !== this._loadToken) return false; // another film was loaded (or this one unloaded) meanwhile
     }
+    let endWait;
     const metadata = new Promise((resolve) => {
       let timer;
       const done = (ok) => {
@@ -396,7 +407,16 @@ export class MoviePlayer extends EventTarget {
       this.video.addEventListener('loadedmetadata', loaded);
       this.video.addEventListener('error', failed);
       timer = setTimeout(loaded, 15000); // slow, not failed: carry on and let a later error take over
+      endWait = failed;
     });
+    try {
+      return await this._startIn(mode, startTime, metadata);
+    } finally {
+      endWait(); // a start that threw (engine.start) must not leave the listeners and the 15 s timer behind
+    }
+  }
+
+  async _startIn(mode, startTime, metadata) {
     if (mode === 'native') {
       if (this.file.remote) this.video.src = this.file.nativeUrl; // the browser streams it by itself
       else {
@@ -438,6 +458,7 @@ export class MoviePlayer extends EventTarget {
     if (index === this.audioIndex && this.loaded) return;
     this.audioIndex = index;
     if (!this.loaded) return;
+    const token = this._loadToken; // another film loaded (or this one unloaded) while waiting: leave it alone
     if (this.mode === 'native') {
       this._applyNativeAudio();
     } else {
@@ -446,10 +467,13 @@ export class MoviePlayer extends EventTarget {
       const wasPaused = this.video.paused;
       const time = this.time;
       if (supported && this.mseAudio && this.engine && (await this.engine.setAudioTrack(t))) {
+        if (token !== this._loadToken) return;
         this.mseAudio = t;
       } else {
+        if (token !== this._loadToken) return;
         // Different set of source buffers: rebuild the pipeline.
         await this._start('mse', time);
+        if (token !== this._loadToken) return;
         if (!wasPaused) this.video.play().catch(() => {});
       }
       if (!supported && this.mseAudio) this._emit('notice', { text: 'This audio track cannot be played in your browser — playing without sound.' });
@@ -606,7 +630,9 @@ export class MoviePlayer extends EventTarget {
     }
     if (token !== this._loadToken) return;
     if (this.extracting === me) this.extracting = null;
-    if (ctl.signal.aborted) {
+    if (ctl.signal.aborted && s.complete) {
+      // installCues() stopped us: it filled the track with a friend's cues, which stay.
+    } else if (ctl.signal.aborted) {
       // Another subtitle was chosen meanwhile: forget the partial result, a later selection starts over.
       s.idle = true;
       s.progress = 0;

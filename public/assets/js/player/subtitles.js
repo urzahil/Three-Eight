@@ -3,7 +3,10 @@
 // Rendering never uses innerHTML, so subtitle files shared by peers cannot
 // inject markup into the page.
 
-const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&nbsp;': ' ', '&quot;': '"', '&#39;': "'", '&lrm;': '‎', '&rlm;': '‏' };
+// A decoded "&lt;" is a real "<" of the text, never the start of our markup: a word joiner after it (invisible) keeps
+// "&lt;i&gt;" from turning into italics.
+const LT = '<\u2060';
+const ENTITIES = { '&amp;': '&', '&lt;': LT, '&gt;': '>', '&nbsp;': ' ', '&quot;': '"', '&#39;': "'", '&lrm;': '‎', '&rlm;': '‏' };
 
 function decodeEntities(s) {
   return s.replace(/&(amp|lt|gt|nbsp|quot|#39|lrm|rlm);/g, (m) => ENTITIES[m] || m);
@@ -77,6 +80,8 @@ export function parseVtt(data) {
   const cues = [];
   const blocks = data.replace(/^﻿/, '').replace(/\r\n?/g, '\n').split(/\n{2,}/);
   for (const block of blocks) {
+    // Comments, styles and regions are not cues, even when their text contains "-->".
+    if (/^(NOTE|STYLE|REGION)(\s|$)/.test(block)) continue;
     const lines = block.split('\n');
     const ti = lines.findIndex((l) => l.includes('-->'));
     if (ti < 0) continue;
@@ -141,17 +146,22 @@ export function parseSubtitleFile(name, data) {
   return sortCues(cues);
 }
 
-// How long an embedded subtitle without a BlockDuration is shown (mkv.js), unless the next one starts first.
-const DEFAULT_CUE_SECONDS = 4;
-
-/** Trim embedded cues whose end was guessed so they don't overlap the next one. `s` is a subtitle with `cues`. */
+/**
+ * Trim embedded cues whose end was guessed (mkv.js marks them: no BlockDuration, so shown 4 s) so they
+ * don't overlap the next one. A cue that really lasts 4 s keeps its end, and cues that start together (two lines
+ * of one moment) are not cut to nothing: the next cue is the next one that starts later. `s` has sorted `cues`.
+ */
 export function closeGaps(s) {
-  for (let i = 0; i < s.cues.length - 1; i++) {
-    const c = s.cues[i];
-    // `end` was guessed (no BlockDuration): computed as start + 4, which floating point does not always undo exactly.
-    const guessed = Math.abs(c.end - c.start - DEFAULT_CUE_SECONDS) < 1e-6;
-    if (c.end > s.cues[i + 1].start && guessed) c.end = s.cues[i + 1].start;
+  const cues = s.cues;
+  let j = 0;
+  for (let i = 0; i < cues.length - 1; i++) {
+    const c = cues[i];
+    if (!c.guessed) continue;
+    if (j <= i) j = i + 1;
+    while (j < cues.length && cues[j].start <= c.start) j++;
+    if (j < cues.length && c.end > cues[j].start) c.end = cues[j].start;
   }
+  lastActive.delete(cues); // ends changed in place: an answer kept for these cues may no longer hold
 }
 
 /** Normalize one cue extracted from a container. */
@@ -166,51 +176,103 @@ export function normalizeEmbeddedCue(format, cue) {
       rest = rest.slice(c + 1);
     }
     const n = normalizeAss(rest);
-    return n.text ? { start: cue.start, end: cue.end, text: n.text, top: n.top } : null;
+    return n.text ? withGuess({ start: cue.start, end: cue.end, text: n.text, top: n.top }, cue) : null;
   }
   const text = normalizeSrt(raw);
-  return text ? { start: cue.start, end: cue.end, text } : null;
+  return text ? withGuess({ start: cue.start, end: cue.end, text }, cue) : null;
 }
+
+const withGuess = (out, cue) => (cue.guessed ? Object.assign(out, { guessed: true }) : out);
 
 export function sortCues(cues) {
   return cues.filter((c) => c.end > c.start).sort((a, b) => a.start - b.start);
 }
 
+// The longest cue of each cue list, so activeCues() knows how far back a cue that is still shown can have started.
+const longest = new WeakMap(); // cues -> { n, max }
+function longestCue(cues) {
+  let m = longest.get(cues);
+  if (!m || m.n !== cues.length) {
+    let max = 0;
+    for (const c of cues) if (c.end - c.start > max) max = c.end - c.start;
+    m = { n: cues.length, max };
+    longest.set(cues, m);
+  }
+  return m.max;
+}
+
+// The last answer of activeCues() for each cue list, and until when it holds: playback asks every frame, and the
+// answer only changes when a cue starts or ends. Without it, one long cue (a sign or song under thousands of short
+// lines) would make every frame walk back over all the cues since it started.
+const lastActive = new WeakMap(); // cues -> { n, from, until, out }
+
 /** Active cues at time t. cues must be sorted by start. */
 export function activeCues(cues, t) {
+  const last = lastActive.get(cues);
+  if (last && last.n === cues.length && t >= last.from && t < last.until) return last.out;
+  const out = scanActive(cues, t);
+  // The same cues show until the next one starts or one of these ends (no cue starts in between: the next start
+  // after t is the first one after idx).
+  let until = Infinity;
+  for (const c of out) if (c.end < until) until = c.end;
+  const next = cues[nextStart(cues, t)];
+  if (next && next.start < until) until = next.start;
+  lastActive.set(cues, { n: cues.length, from: t, until, out });
+  return out;
+}
+
+/** Index of the first cue that starts after t. */
+function nextStart(cues, t) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].start <= t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+function scanActive(cues, t) {
   let lo = 0, hi = cues.length - 1, idx = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (cues[mid].start <= t) { idx = mid; lo = mid + 1; } else hi = mid - 1;
   }
   const out = [];
-  for (let i = idx; i >= 0 && i > idx - 64; i--) if (cues[i].end > t) out.push(cues[i]);
+  // Back to the earliest start a cue that still shows can have (a long sign or song under many short lines);
+  // and at most this many cues at once, which no screen can show anyway.
+  const from = t - longestCue(cues);
+  for (let i = idx; i >= 0 && cues[i].start >= from && out.length < 64; i--) if (cues[i].end > t) out.push(cues[i]);
   return out.reverse();
 }
 
-/** Build DOM nodes for the mini markup without innerHTML. */
-function renderMarkup(text, parent) {
-  const stack = [parent];
+/**
+ * Build DOM nodes for the mini markup without innerHTML. Styles are counted, not nested: each run of text gets at
+ * most <i><b><u> around it, so thousands of opening tags cannot build a DOM thousands deep, and overlapping tags
+ * (<i><b>x</i></b>) still end where they should.
+ */
+export function renderMarkup(text, parent) {
+  const style = { i: 0, b: 0, u: 0 };
   const re = /<(\/?)([ibu])>/g;
   let last = 0;
   let m;
   const addText = (s) => {
-    const lines = s.split('\n');
-    lines.forEach((ln, i) => {
-      if (i > 0) stack[stack.length - 1].appendChild(document.createElement('br'));
-      if (ln) stack[stack.length - 1].appendChild(document.createTextNode(ln));
+    s.split('\n').forEach((ln, k) => {
+      if (k > 0) parent.appendChild(document.createElement('br'));
+      if (!ln) return;
+      let node = document.createTextNode(ln);
+      for (const tag of ['u', 'b', 'i']) {
+        if (!style[tag]) continue;
+        const el = document.createElement(tag);
+        el.appendChild(node);
+        node = el;
+      }
+      parent.appendChild(node);
     });
   };
   while ((m = re.exec(text))) {
     addText(text.slice(last, m.index));
     last = re.lastIndex;
-    if (!m[1]) {
-      const el = document.createElement(m[2]);
-      stack[stack.length - 1].appendChild(el);
-      stack.push(el);
-    } else if (stack.length > 1 && stack[stack.length - 1].tagName.toLowerCase() === m[2]) {
-      stack.pop();
-    }
+    style[m[2]] = Math.max(0, style[m[2]] + (m[1] ? -1 : 1));
   }
   addText(text.slice(last));
 }
@@ -273,8 +335,8 @@ export class SubtitleRenderer {
 
 /** Our mini markup is valid WebVTT cue text once stray & < > are escaped. */
 export function cueToVtt(text) {
-  const esc = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
-  return text.replace(/<\/?[ibu]>|[&<>]/g, (m) => esc[m] || m);
+  const esc = { '&': '&amp;', '<': '&lt;', '>': '&gt;', [LT]: '&lt;' };
+  return text.replace(/<\u2060|<\/?[ibu]>|[&<>]/g, (m) => esc[m] || m);
 }
 
 /**
@@ -336,6 +398,9 @@ export class NativeCaptions {
       this.track = this.video.addTextTrack('subtitles', 'Subtitles', 'und');
       this._applyMode();
     }
+    // A disabled track has no cue list (null): the old cues could not be removed, and would come back with the
+    // track. Set its mode first.
+    if (this.track.mode === 'disabled') this._applyMode();
     for (const c of [...(this.track.cues || [])]) this.track.removeCue(c);
     for (const c of this.cues) {
       const start = Math.max(0, c.start + this.offset);

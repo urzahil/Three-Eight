@@ -75,6 +75,18 @@ function iceSettings(env) {
   return { stun, turn, secret, username, password };
 }
 
+/**
+ * HTTPS files: { cert, key } paths, or null for plain HTTP. Only one of the two set is a mistake that would quietly
+ * serve plain HTTP (no camera or microphone in browsers, and passwords in the clear): it stops the server instead.
+ */
+function tlsFiles(env) {
+  const cert = String(env.TLS_CERT ?? '');
+  const key = String(env.TLS_KEY ?? '');
+  if (!cert && !key) return null;
+  if (!cert || !key) throw new ConfigError(`${cert ? 'TLS_CERT' : 'TLS_KEY'} is set but ${cert ? 'TLS_KEY' : 'TLS_CERT'} is not. Set both for HTTPS, or neither for plain HTTP.`);
+  return { cert, key };
+}
+
 const MIN_ADMIN_PASSWORD = 9;
 // Example values from .env.example and the documentation: a copy that was never edited must not become the password.
 const EXAMPLE_PASSWORDS = new Set([
@@ -103,4 +115,4 @@ function adminPassword(env) {
   return raw;
 }
 
-module.exports = { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, MIN_ADMIN_PASSWORD };
+module.exports = { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles, MIN_ADMIN_PASSWORD };

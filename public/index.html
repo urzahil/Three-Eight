@@ -118,7 +118,7 @@
   </main>
 
   <!-- Room -->
-  <div id="room" class="screen room" hidden>
+  <main id="room" class="screen room" hidden>
     <header class="topbar">
       <div class="brand small"><span class="logo">3·8</span><span id="room-title"></span><span id="room-movie" class="room-movie" hidden></span></div>
       <div id="conn-status" class="pill" hidden></div>
@@ -142,28 +142,28 @@
                   <div id="m-progress" class="seek-progress"></div>
                   <div id="m-hover" class="seek-hover" hidden></div>
                 </div>
-                <span id="m-duration" class="time time-toggle" title="Show length / time remaining">0:00</span>
+                <button id="m-duration" type="button" class="time time-toggle" title="Show length / time remaining" aria-label="Show length or time remaining">0:00</button>
               </div>
               <div class="ctrl-row">
-                <button id="m-play" class="icon-btn" title="Play / pause (space)"><svg><use href="#i-play"/></svg></button>
-                <button id="m-back" class="icon-btn" title="Back 10 s (← or j)"><svg><use href="#i-back"/></svg></button>
-                <button id="m-fwd" class="icon-btn" title="Forward 10 s (→ or l)"><svg><use href="#i-fwd"/></svg></button>
+                <button id="m-play" class="icon-btn" title="Play / pause (space)" aria-label="Play / pause (space)"><svg><use href="#i-play"/></svg></button>
+                <button id="m-back" class="icon-btn" title="Back 10 s (← or j)" aria-label="Back 10 s (← or j)"><svg><use href="#i-back"/></svg></button>
+                <button id="m-fwd" class="icon-btn" title="Forward 10 s (→ or l)" aria-label="Forward 10 s (→ or l)"><svg><use href="#i-fwd"/></svg></button>
                 <div class="vol">
-                  <button id="m-mute" class="icon-btn" title="Mute the movie, only for you (volume: ↑ / ↓)"><svg><use href="#i-volume"/></svg></button>
+                  <button id="m-mute" class="icon-btn" title="Mute the movie, only for you (volume: ↑ / ↓)" aria-label="Mute the movie, only for you (volume: ↑ / ↓)"><svg><use href="#i-volume"/></svg></button>
                   <input id="m-volume" type="range" min="0" max="1" step="0.01" value="1" aria-label="Movie volume">
                 </div>
                 <div id="m-ready" class="ready-pill"></div>
                 <div class="spacer"></div>
                 <div class="menu-wrap">
-                  <button id="m-audio" class="icon-btn" title="Audio track"><svg><use href="#i-audio"/></svg></button>
-                  <div id="m-audio-menu" class="menu" hidden></div>
+                  <button id="m-audio" class="icon-btn" title="Audio track" aria-label="Audio track"><svg><use href="#i-audio"/></svg></button>
+                  <div id="m-audio-menu" class="menu" role="menu" aria-labelledby="m-audio" hidden></div>
                 </div>
                 <div class="menu-wrap">
-                  <button id="m-subs" class="icon-btn" title="Subtitles"><svg><use href="#i-cc"/></svg></button>
-                  <div id="m-subs-menu" class="menu" hidden></div>
+                  <button id="m-subs" class="icon-btn" title="Subtitles" aria-label="Subtitles"><svg><use href="#i-cc"/></svg></button>
+                  <div id="m-subs-menu" class="menu" role="menu" aria-labelledby="m-subs" hidden></div>
                 </div>
-                <button id="m-pip" class="icon-btn" title="Picture-in-picture (p)" hidden><svg><use href="#i-pip"/></svg></button>
-                <button id="m-full" class="icon-btn" title="Full screen (f)"><svg><use href="#i-expand"/></svg></button>
+                <button id="m-pip" class="icon-btn" title="Picture-in-picture (p)" hidden aria-label="Picture-in-picture (p)"><svg><use href="#i-pip"/></svg></button>
+                <button id="m-full" class="icon-btn" title="Full screen (f)" aria-label="Full screen (f)"><svg><use href="#i-expand"/></svg></button>
               </div>
             </div>
           </div>
@@ -172,7 +172,7 @@
           <div id="screen-box" class="screen-box">
             <video id="screen-video" autoplay playsinline muted disableremoteplayback></video>
             <div id="screen-label" class="screen-label"></div>
-            <button id="screen-full" class="icon-btn screen-full" type="button" title="Full screen"><svg><use href="#i-expand"/></svg></button>
+            <button id="screen-full" class="icon-btn screen-full" type="button" title="Full screen" aria-label="Full screen"><svg><use href="#i-expand"/></svg></button>
             <div id="screen-mine" class="screen-mine" hidden>
               <span>You’re sharing your screen with everyone.</span>
               <button id="screen-stop" class="btn danger" type="button">Stop sharing</button>
@@ -185,18 +185,20 @@
 
       <aside id="sidebar" class="sidebar" hidden>
         <div class="tabs">
-          <button class="tab active" data-tab="chat">Chat</button>
-          <button class="tab" data-tab="people">People <span id="people-count"></span></button>
-          <button id="sidebar-close" class="icon-btn" title="Close"><svg><use href="#i-close"/></svg></button>
+          <div class="tab-list" role="tablist" aria-label="Sidebar">
+            <button id="tab-btn-chat" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="tab-chat" data-tab="chat">Chat</button>
+            <button id="tab-btn-people" class="tab" type="button" role="tab" aria-selected="false" aria-controls="tab-people" data-tab="people" tabindex="-1">People <span id="people-count"></span></button>
+          </div>
+          <button id="sidebar-close" class="icon-btn" title="Close" aria-label="Close"><svg><use href="#i-close"/></svg></button>
         </div>
-        <div id="tab-chat" class="tab-panel chat">
+        <div id="tab-chat" class="tab-panel chat" role="tabpanel" aria-labelledby="tab-btn-chat">
           <div id="chat-log" class="chat-log" aria-live="polite"></div>
           <form id="chat-form" class="chat-form">
-            <input id="chat-input" autocomplete="off" maxlength="2000" placeholder="Message everyone">
-            <button class="icon-btn" title="Send"><svg><use href="#i-send"/></svg></button>
+            <input id="chat-input" autocomplete="off" maxlength="2000" placeholder="Message everyone" aria-label="Message everyone">
+            <button class="icon-btn" title="Send" aria-label="Send"><svg><use href="#i-send"/></svg></button>
           </form>
         </div>
-        <div id="tab-people" class="tab-panel" hidden>
+        <div id="tab-people" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-people" hidden>
           <ul id="people" class="people"></ul>
         </div>
       </aside>
@@ -213,12 +215,12 @@
       <button id="t-settings" class="tool" title="Settings"><svg><use href="#i-settings"/></svg><span>Settings</span></button>
       <button id="t-leave" class="tool danger" title="Leave"><svg><use href="#i-leave"/></svg><span>Leave</span></button>
     </footer>
-  </div>
+  </main>
 
   <!-- Dialogs -->
-  <dialog id="movie-dialog" class="dialog">
+  <dialog id="movie-dialog" class="dialog" aria-labelledby="movie-dialog-title" aria-describedby="movie-dialog-text">
     <form method="dialog" class="stack">
-      <h2>Watch together</h2>
+      <h2 id="movie-dialog-title">Watch together</h2>
       <p id="movie-dialog-text" class="muted">Choose a movie file on your device. Friends who don’t have it can stream it from your copy.</p>
       <section id="drive-section" class="drive" aria-labelledby="drive-title" hidden>
         <div class="drive-head">
@@ -237,9 +239,9 @@
     </form>
   </dialog>
 
-  <dialog id="mismatch-dialog" class="dialog">
+  <dialog id="mismatch-dialog" class="dialog" aria-labelledby="mismatch-title" aria-describedby="mismatch-text">
     <form method="dialog" class="stack">
-      <h2>Different file</h2>
+      <h2 id="mismatch-title">Different file</h2>
       <p id="mismatch-text" class="muted"></p>
       <button class="btn primary" value="mine">Use it just for me (same movie)</button>
       <button class="btn" value="room">Switch everyone to this file</button>
@@ -251,7 +253,7 @@
     <form method="dialog" class="stack">
       <div class="dialog-head">
         <h2 id="settings-title" tabindex="-1" autofocus>Settings</h2>
-        <p class="about"><span id="app-version" title="Three-Eight version">v3.5.3</span> · <a href="https://github.com/urzahil/Three-Eight" target="_blank" rel="noopener noreferrer">GitHub</a></p>
+        <p class="about"><span id="app-version" title="Three-Eight version">v3.6.1</span> · <a href="https://github.com/urzahil/Three-Eight" target="_blank" rel="noopener noreferrer">GitHub</a></p>
       </div>
       <label>Your name <input id="set-name" maxlength="40"></label>
       <label>Interface style <select id="set-ui" data-theme-select></select></label>

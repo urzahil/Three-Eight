@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './browser-globals.mjs';
-import { LocalMedia, AudioOutput, outputSupported, outputOptions, pickOutput } from '../public/assets/js/media.js';
+import { LocalMedia, AudioOutput, outputSupported, outputOptions, pickOutput, deviceEntries, inputOptions, optionFor } from '../public/assets/js/media.js';
 
 function fakeTrack(kind, deviceId = `default-${kind}`) {
   const ended = [];
@@ -387,11 +387,46 @@ test('output choices: the default first (as the browser names it), entries witho
   assert.deepEqual(outputOptions([]), [{ id: '', label: 'System default' }]);
   // Chrome: a "default" entry, then the devices
   assert.deepEqual(outputOptions([out('default', 'Default - Speakers'), out('a1', 'Speakers'), out('b2', 'Headphones')]), [
-    { id: '', label: 'Default - Speakers' }, { id: 'a1', label: 'Speakers' }, { id: 'b2', label: 'Headphones' },
+    { id: '', label: 'Default - Speakers', aliases: ['a1'] }, { id: 'b2', label: 'Headphones' },
   ]);
   // Before any permission, browsers list one entry without id or label: nothing to choose
   assert.deepEqual(outputOptions([out('')]), [{ id: '', label: 'System default' }]);
   assert.deepEqual(outputOptions([out('x9')]), [{ id: '', label: 'System default' }, { id: 'x9', label: 'Speakers 1' }]);
+});
+
+test("Chrome's extra default and communications entries are merged with the device they stand for", () => {
+  const mic = (deviceId, label, groupId = '') => ({ kind: 'audioinput', deviceId, label, groupId });
+  // Windows Chrome: default and communications are both the headset
+  const win = [mic('default', 'Default - Headset', 'g1'), mic('communications', 'Communications - Headset', 'g1'), mic('h1', 'Headset', 'g1'), mic('m2', 'Built-in', 'g2')];
+  assert.deepEqual(deviceEntries(win), [
+    { id: 'default', label: 'Default - Headset', aliases: ['h1', 'communications'] },
+    { id: 'm2', label: 'Built-in' },
+  ]);
+  // Communications is another device: it is merged into that one, the default into its own
+  const split = [mic('default', 'Default - Headset', 'g1'), mic('communications', 'Communications - Built-in', 'g2'), mic('h1', 'Headset', 'g1'), mic('m2', 'Built-in', 'g2')];
+  assert.deepEqual(deviceEntries(split), [
+    { id: 'default', label: 'Default - Headset', aliases: ['h1'] },
+    { id: 'm2', label: 'Built-in', aliases: ['communications'] },
+  ]);
+  // Same label, another group: not the same device; no match leaves everything as listed
+  const other = [mic('default', 'Default - Mic', 'g1'), mic('a', 'Mic', 'g9')];
+  assert.deepEqual(deviceEntries(other), [{ id: 'default', label: 'Default - Mic' }, { id: 'a', label: 'Mic' }]);
+  // Before permission: no labels, nothing merged, names filled in
+  assert.deepEqual(inputOptions([mic('', ''), mic('', '')], 'Microphone'), [{ id: '', label: 'Microphone 1' }, { id: '', label: 'Microphone 2' }]);
+  // A choice saved as the merged device shows as the entry it was merged into
+  const opts = inputOptions(win, 'Microphone');
+  assert.equal(optionFor(opts, 'h1'), 'default');
+  assert.equal(optionFor(opts, 'communications'), 'default');
+  assert.equal(optionFor(opts, 'm2'), 'm2');
+  assert.equal(optionFor(opts, 'gone'), 'gone');
+});
+
+test('outputs: the device the default stands for is listed once, and a choice saved as it still counts as listed', () => {
+  const o = (deviceId, label, groupId) => ({ kind: 'audiooutput', deviceId, label, groupId });
+  const listed = outputOptions([o('default', 'Default - Speakers', 'g1'), o('a1', 'Speakers', 'g1'), o('b2', 'Headphones', 'g2')]);
+  assert.deepEqual(listed, [{ id: '', label: 'Default - Speakers', aliases: ['a1'] }, { id: 'b2', label: 'Headphones' }]);
+  assert.equal(optionFor(listed, 'a1'), '');
+  assert.deepEqual(pickOutput('a1', listed), { id: 'a1', missing: false }, 'kept on that device, no fallback');
 });
 
 test('which output to use: the choice when listed (or when nothing is listed), else the default', () => {
@@ -482,4 +517,54 @@ test('AudioOutput: changes run one after another (the last choice wins)', async 
   assert.equal(el.sinkId, '');
   assert.equal(await o.choose('b'), true);
   assert.equal(el.sinkId, 'b');
+});
+
+test('a camera that could not be opened at start is shown off, so one press turns it on', async () => {
+  const { calls } = fakeDevices({ broken: { cam: 'NotReadableError' } });
+  const m = new LocalMedia({ mic: true, cam: true, videoDevice: 'cam' });
+  await m.init();
+  assert.ok(m.audioTrack, 'the microphone still opened');
+  assert.equal(m.videoTrack, null);
+  assert.equal(m.camOn, false);
+  const before = calls.length;
+  assert.equal(await m.setDevice('video', 'other'), true, 'choosing a camera while it is off only remembers it');
+  assert.equal(calls.length, before, 'and opens nothing');
+});
+
+test('choosing a microphone while muted without a track opens nothing', async () => {
+  const { calls } = fakeDevices();
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  assert.equal(await m.setDevice('audio', 'headset'), true);
+  assert.equal(calls.length, 0, 'no permission prompt, no recording indicator');
+  assert.equal(m.audioTrack, null);
+  await m.setMic(true);
+  assert.equal(m.audioTrack.deviceId, 'headset', 'the choice is used once the microphone is turned on');
+});
+
+test('camera on then quickly off: no failure reported, and the camera ends off', async () => {
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const { made } = fakeDevices({ gate });
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  const on = m.setCam(true);
+  const off = m.setCam(false);
+  open();
+  assert.deepEqual(await Promise.all([on, off]), [true, true]);
+  assert.equal(m.camOn, false);
+  assert.equal(m.videoTrack, null);
+  assert.ok(made.every((t) => t.stopped), 'the late track was stopped');
+});
+
+test('microphone on then quickly off while it is blocked: only the last call counts', async () => {
+  let open;
+  const gate = new Promise((r) => (open = r));
+  fakeDevices({ gate, fail: true });
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  const on = m.setMic(true);
+  const off = m.setMic(false);
+  open();
+  assert.deepEqual(await Promise.all([on, off]), [true, true]);
 });

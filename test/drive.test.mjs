@@ -160,8 +160,9 @@ test('DriveClient: endSession clears the cookie (keepalive) and later sessions a
     assert.deepEqual(calls.at(-1), ['/api/rooms/My%20Room/drive/session', 'DELETE', true]);
     const n = calls.length;
     d.setToken('t2');
-    await d.ensureSession();
-    await d.ensureSession(true);
+    // The cookie is gone: an earlier success must not be reported as a session that still holds.
+    await assert.rejects(d.ensureSession(), { name: 'AbortError' });
+    await assert.rejects(d.ensureSession(true), { name: 'AbortError' });
     assert.equal(calls.length, n, 'no POST after leaving');
   } finally {
     globalThis.fetch = realFetch;
@@ -382,5 +383,31 @@ test('DriveClient: listings expire after 45 s, refresh() drops one, and `truncat
   } finally {
     globalThis.fetch = realFetch;
     Date.now = realNow;
+  }
+});
+
+test('DriveClient: downloadText stops reading at the limit, whatever the listing said the size was', async () => {
+  const realFetch = globalThis.fetch;
+  let pulled = 0;
+  let cancelled = false;
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    pull(ctrl) {
+      pulled++;
+      ctrl.enqueue(new Uint8Array(1024));
+      if (pulled > 1000) ctrl.close();
+    },
+    cancel() { cancelled = true; },
+  }), { status: 200 });
+  try {
+    const d = new DriveClient({ room: 'R', token: 't', folder: 'ROOTFOLDER_0001' });
+    await assert.rejects(d.downloadText({ id: 'FILEID_00000001', size: 10 }, 8 * 1024), /too large/);
+    assert.ok(pulled < 20, `stopped after ${pulled} chunks`);
+    assert.ok(cancelled, 'the rest of the download is cancelled');
+    globalThis.fetch = async () => new Response('1\n00:00:01,000 --> 00:00:02,000\nHi\n', { status: 200 });
+    assert.equal(new TextDecoder().decode(await d.downloadText({ id: 'FILEID_00000001', size: 10 })), '1\n00:00:01,000 --> 00:00:02,000\nHi\n');
+    globalThis.fetch = async () => new Response('x'.repeat(100), { status: 200, headers: { 'content-length': '100' } });
+    await assert.rejects(d.downloadText({ id: 'FILEID_00000001', size: 10 }, 50), /too large/, 'a declared length over the limit');
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });

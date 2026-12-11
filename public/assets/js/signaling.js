@@ -12,6 +12,13 @@ const JOIN_GIVE_UP_MS = 45000;
 const MAX_CLOCK_SAMPLES = 12;
 // How far two samples of an unchanged clock may disagree beyond their margins (drift over the minutes they span).
 const CLOCK_SLACK_MS = 50;
+// Clock-sync pings go out this often once joined; the server answers each one.
+const PING_MS = 20000;
+// Nothing heard from the server for this long (about two unanswered pings): the socket died without a 'close'
+// (a mobile network handoff does that), so drop it and reconnect instead of waiting forever.
+export const SILENCE_MS = 35000;
+// Errors that end the session: the user (or the admin) has to act.
+const FATAL_CODES = ['bad-password', 'no-room', 'room-full', 'rate-limited', 'room-deleted', 'kicked', 'bad-request', 'server-error', 'id-taken'];
 
 /**
  * The clock samples to keep after `sample` ({ rtt, offset } in ms) arrived. A sample bounds the true offset to
@@ -45,6 +52,8 @@ export class Signaling extends EventTarget {
     this.offset = 0; // serverTime - localTime (ms)
     this._timeTimer = null;
     this._busy = 0; // join attempts the server answered "busy" since the last welcome
+    this._lastHeard = 0; // localNow() of the last message from the server
+    this._syncTimers = new Set();
   }
 
   /** Estimated server clock (ms since epoch). Shared by every participant. */
@@ -63,9 +72,10 @@ export class Signaling extends EventTarget {
   join(info) {
     this.joinInfo = info;
     return new Promise((resolve, reject) => {
-      const giveUp = setTimeout(() => {
+      clearTimeout(this._giveUpTimer);
+      const giveUp = (this._giveUpTimer = setTimeout(() => {
         this._failPending(Object.assign(new Error('Could not connect to the server. Check your connection and try again.'), { code: 'unreachable' }));
-      }, JOIN_GIVE_UP_MS);
+      }, JOIN_GIVE_UP_MS));
       this._pending = {
         resolve: (msg) => { clearTimeout(giveUp); resolve(msg); },
         reject: (err) => { clearTimeout(giveUp); reject(err); },
@@ -95,10 +105,13 @@ export class Signaling extends EventTarget {
     this.ws = ws;
     this._armAttempt(ws);
     ws.onopen = () => {
+      this._lastHeard = localNow();
       this._syncClock(6);
-      ws.send(JSON.stringify({ type: 'join', ...this.joinInfo }));
+      this._sendOn(ws, { type: 'join', ...this.joinInfo });
     };
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
+      this._lastHeard = localNow();
       let msg;
       try {
         msg = JSON.parse(ev.data);
@@ -145,7 +158,7 @@ export class Signaling extends EventTarget {
     this._busyTimer = setTimeout(() => {
       if (this.ws !== ws || this.joined || this.closed || ws.readyState !== WebSocket.OPEN) return;
       this._armAttempt(ws);
-      ws.send(JSON.stringify({ type: 'join', ...this.joinInfo }));
+      this._sendOn(ws, { type: 'join', ...this.joinInfo });
     }, delay);
   }
 
@@ -163,11 +176,26 @@ export class Signaling extends EventTarget {
     this.joined = false;
     clearInterval(this._timeTimer);
     clearTimeout(this._attemptTimer);
+    clearTimeout(this._busyTimer);
+    this._clearSyncTimers();
     if (this.closed || this._fatal) return;
     if (wasJoined) this._emit('disconnected');
-    const delay = Math.min(15000, 500 * 2 ** this.retry++);
+    // Jittered, so a room full of clients does not reconnect in lockstep after a server restart.
+    const delay = Math.min(15000, 500 * 2 ** Math.min(this.retry++, 5)) * (0.75 + Math.random() * 0.5);
     this._emit('retrying', { attempt: this.retry, delay });
-    setTimeout(() => this._open(), delay);
+    clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => this._open(), delay);
+  }
+
+  /** Called every PING_MS while joined: give up on a socket the server has gone silent on, else ping it. */
+  _heartbeat() {
+    const ws = this.ws;
+    if (!ws || !this.joined) return;
+    if (localNow() - this._lastHeard > SILENCE_MS) {
+      this._lost(ws);
+      return;
+    }
+    this._syncClock(1);
   }
 
   _handle(msg) {
@@ -188,7 +216,7 @@ export class Signaling extends EventTarget {
         clearTimeout(this._attemptTimer);
         this.id = msg.id;
         clearInterval(this._timeTimer);
-        this._timeTimer = setInterval(() => this._syncClock(1), 20000);
+        this._timeTimer = setInterval(() => this._heartbeat(), PING_MS);
         if (this._pending) {
           this._pending.resolve(msg);
           this._pending = null;
@@ -205,13 +233,19 @@ export class Signaling extends EventTarget {
           this._lost(this.ws);
           break;
         }
-        if (['bad-password', 'no-room', 'room-full', 'rate-limited', 'room-deleted', 'kicked', 'bad-request', 'server-error', 'id-taken'].includes(msg.code)) {
+        if (FATAL_CODES.includes(msg.code) || (this._pending && !this.joined)) {
+          // An error we do not know, in answer to our first join: report it now rather than after JOIN_GIVE_UP_MS.
           this._fatal = true;
           if (this._pending) {
-            this._pending.reject(Object.assign(new Error(msg.message), { code: msg.code }));
+            clearTimeout(this._giveUpTimer);
+            this._pending.reject(Object.assign(new Error(msg.message || 'The server refused to join the room.'), { code: msg.code }));
             this._pending = null;
           } else this._emit('fatal', msg);
-          this.ws?.close();
+          try {
+            this.ws?.close();
+          } catch {
+            /* ignore */
+          }
         }
         break;
       case 'drive':
@@ -238,16 +272,32 @@ export class Signaling extends EventTarget {
 
   _syncClock(n) {
     for (let i = 0; i < n; i++) {
-      setTimeout(() => this.send({ type: 'time', c: localNow() }), i * 150);
+      const timer = setTimeout(() => {
+        this._syncTimers.delete(timer);
+        this.send({ type: 'time', c: localNow() });
+      }, i * 150);
+      this._syncTimers.add(timer);
+    }
+  }
+
+  _clearSyncTimers() {
+    for (const timer of this._syncTimers) clearTimeout(timer);
+    this._syncTimers.clear();
+  }
+
+  /** Send on `ws` if it is open. A socket that is closing can still throw: that is no reason to fail the caller. */
+  _sendOn(ws, msg) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
     }
   }
 
   send(msg) {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify(msg));
-      return true;
-    }
-    return false;
+    return this._sendOn(this.ws, msg);
   }
 
   signal(to, data) {
@@ -264,6 +314,15 @@ export class Signaling extends EventTarget {
     clearInterval(this._timeTimer);
     clearTimeout(this._attemptTimer);
     clearTimeout(this._busyTimer);
+    clearTimeout(this._reconnectTimer);
+    clearTimeout(this._giveUpTimer);
+    this._clearSyncTimers();
+    if (this._pending) {
+      // Closed while the first join was still waiting: end that wait too (its give-up timer is gone).
+      const { reject } = this._pending;
+      this._pending = null;
+      reject(Object.assign(new Error('Joining was cancelled.'), { code: 'closed' }));
+    }
     try {
       this.send({ type: 'leave' });
       this.ws?.close();

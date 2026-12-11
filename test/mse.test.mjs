@@ -196,3 +196,96 @@ test('a separate range elsewhere is not continuous with ours', () => {
   assert.equal(f.continuousAt(20), true);
   assert.equal(f.continuousAt(610), false);
 });
+
+// ---- review fixes: track switch, buffer accounting, quota, start, run errors -----------------------------------------
+
+test('switchTrack: the old track\'s cursor is gone at once, so run() cannot append its fragments after changeType()', () => {
+  const { f } = rangeFeeder(ranges([10, 30]), { currentTime: 12 });
+  f.cursor = { old: true };
+  f.lastEnd = 30;
+  f.mime = 'a';
+  f.engine.ms.readyState = 'closed'; // the rest of the switch is not what this checks
+  const p = f.switchTrack({ id: 2, type: 'audio', mime: 'b' }, 2).catch(() => {});
+  assert.equal(f.cursor, null, 'synchronously');
+  assert.equal(f.lastEnd, -1);
+  return p;
+});
+
+test('bufferedAhead: what we appended counts even when the first frame starts after the playhead', () => {
+  // started at element time 10, the first frame is at 10.2 (a gap larger than GAP); we appended up to 45
+  const { f } = rangeFeeder(ranges([10.2, 45]), { currentTime: 10 });
+  f.lastEnd = 45;
+  assert.equal(f.bufferedAhead(10), 35);
+  f.lastEnd = -1; // nothing appended since a reposition: only the ranges count
+  assert.equal(f.bufferedAhead(10), 0);
+});
+
+test('QuotaExceededError: our own fill ahead is cut too, and the feeder continues from the cut', async () => {
+  const { f, sb, seeks } = rangeFeeder(ranges([10, 60]), { currentTime: 12 });
+  f.lastEnd = 60; // filled 48 s ahead
+  f.cursor = {};
+  const gen = f.gen;
+  sb.appendBuffer = () => { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); };
+  assert.equal(await f._append(new Uint8Array(4), gen), false, 'the append is dropped: a new generation goes on');
+  const cut = sb.removed.find(([, b]) => b === Infinity);
+  assert.ok(cut && cut[0] < 60, `removed ${JSON.stringify(sb.removed)}`);
+  assert.equal(seeks.length, 1);
+  assert.ok(Math.abs(seeks[0] - (cut[0] - 10)) < 1e-9, 'continues from the cut (movie time)');
+  assert.ok(f.ahead < 40);
+});
+
+test('the amount kept ahead may shrink below 10 s on a small quota', async () => {
+  const { f, sb } = rangeFeeder(ranges([10, 14]), { currentTime: 12 });
+  f.lastEnd = 14;
+  let n = 0;
+  sb.appendBuffer = () => {
+    if (++n < 8) throw Object.assign(new Error('full'), { name: 'QuotaExceededError' });
+    sb.updating = true;
+    setTimeout(() => { sb.updating = false; sb.dispatchEvent(new Event('updateend')); }, 0);
+  };
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => realSetTimeout(fn, Math.min(ms, 1)); // no 500 ms waits
+  try {
+    await f._append(new Uint8Array(4), f.gen);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.ok(f.ahead < 10, `ahead ${f.ahead}`);
+  assert.ok(f.ahead >= 3);
+});
+
+test('start(): destroyed before the MediaSource opens, or the element fails: start() ends instead of waiting for good', async () => {
+  const realWindow = globalThis.window;
+  const realURL = globalThis.URL.createObjectURL;
+  class FakeMS extends EventTarget {}
+  globalThis.window = { MediaSource: FakeMS };
+  globalThis.URL.createObjectURL = () => 'blob:x';
+  try {
+    const { MseEngine: Engine } = await import(`../public/assets/js/player/mse.js?fresh=${Date.now()}`);
+    const video = Object.assign(new EventTarget(), { removeAttribute() {} });
+    const e = new Engine(video, { duration: 0 });
+    const p = e.start({ id: 1, mime: 'video/mp4' }, null);
+    await new Promise((r) => setTimeout(r, 5));
+    e.destroy();
+    assert.equal(await Promise.race([p.then(() => 'ended'), new Promise((r) => setTimeout(() => r('hung'), 200))]), 'ended');
+    const e2 = new Engine(video, { duration: 0 });
+    const p2 = e2.start({ id: 1, mime: 'video/mp4' }, null);
+    await new Promise((r) => setTimeout(r, 5));
+    video.dispatchEvent(new Event('error'));
+    await assert.rejects(p2, /could not open/);
+  } finally {
+    globalThis.window = realWindow;
+    globalThis.URL.createObjectURL = realURL;
+  }
+});
+
+test('run(): an unexpected error is reported to the engine, not left as an unhandled rejection', async () => {
+  const errors = [];
+  const engine = { destroyed: false, video: { currentTime: 0 }, fail: (e) => { errors.push(e); engine.destroyed = true; } };
+  const f = new Feeder(engine, { id: 1, type: 'video' });
+  f.sb = { get buffered() { throw new Error('the SourceBuffer was removed'); } };
+  f.cursor = {};
+  await f.run();
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /removed/);
+});

@@ -4,7 +4,7 @@
 import { audioContext } from '../media.js';
 import { sameMovie } from '../sync.js';
 import { decodeSubtitleBytes, SUBTITLE_ENCODINGS } from '../player/subtitles.js';
-import { $, store, toast, setIcon, fmtTime, fmtSize, randomId, hashText, pipState } from './util.js';
+import { $, store, toast, setIcon, setLabel, fmtTime, fmtSize, randomId, hashText, pipState, canSetVolume } from './util.js';
 
 // How long a click on the picture waits for a second click before it plays or pauses (see _initVideoClicks).
 const DOUBLE_CLICK_MS = 300;
@@ -33,6 +33,7 @@ export class Movie {
     });
     $('movie-dialog').addEventListener('close', () => {
       const v = $('movie-dialog').returnValue;
+      if (v === 'unload' || v === 'close') this._cancelLoad(); // a load still running ends with it
       if (v === 'unload') {
         p.unload();
         sync.clearLocalFile();
@@ -66,6 +67,7 @@ export class Movie {
     $('m-fwd').onclick = () => this._userAction(() => sync.seek(this._pos() + this.seekStep));
     this._initVideoClicks(box);
     $('m-volume').value = p.video.volume;
+    $('m-volume').hidden = !canSetVolume(); // iOS: the volume is the system's, only mute works
     $('m-volume').oninput = (e) => {
       p.video.volume = Number(e.target.value);
       p.video.muted = false;
@@ -73,7 +75,15 @@ export class Movie {
       this._refreshVolume();
     };
     $('m-mute').onclick = () => {
-      p.video.muted = !p.video.muted;
+      const v = p.video;
+      if (v.muted || v.volume === 0) {
+        // Silent either way (muted, or the slider dragged to 0): the button shows "unmute", so make it heard.
+        v.muted = false;
+        if (v.volume === 0) {
+          v.volume = this._lastVolume || 1;
+          store.set('movieVolume', v.volume);
+        }
+      } else v.muted = true;
       this._refreshVolume();
     };
     $('m-full').onclick = () => this.toggleFullscreen();
@@ -88,15 +98,15 @@ export class Movie {
     this._initMenus();
 
     // Hide controls when idle.
-    let idleTimer = 0;
     const hide = () => {
-      clearTimeout(idleTimer);
+      clearTimeout(this._idleTimer);
       if (!p.paused && !box.querySelector('.menu:not([hidden])')) box.classList.add('idle');
     };
     const wake = () => {
       box.classList.remove('idle');
-      clearTimeout(idleTimer);
-      idleTimer = setTimeout(hide, 3000);
+      clearTimeout(this._idleTimer);
+      if (this.left) return;
+      this._idleTimer = setTimeout(hide, 3000);
     };
     this._hideMovieControls = hide;
     box.addEventListener('pointermove', wake);
@@ -136,7 +146,16 @@ export class Movie {
     sync.addEventListener('remote-change', (e) => this._announce(e.detail));
 
     this._timeTimer = setInterval(() => this._renderTime(), 250);
+    this._refreshVolume();
     this._renderMovieTitle();
+    this._renderStage();
+  }
+
+  /** Stop waiting for a movie that is still opening: its load, when it ends, changes nothing. */
+  _cancelLoad() {
+    this._loadSeq = (this._loadSeq || 0) + 1;
+    if (!this.loadingMovie) return;
+    this.loadingMovie = false;
     this._renderStage();
   }
 
@@ -195,7 +214,10 @@ export class Movie {
   async _shareSubtitle(name, bytes, message) {
     const { text, note } = decodeSubtitle(bytes);
     const id = 'x' + (await hashText(text));
-    this.sync.addSubtitleFile({ id, name, text });
+    if (!this.sync.addSubtitleFile({ id, name, text })) {
+      toast('Too many subtitle files are shared already: the others could not receive this one.', 'warn');
+      return;
+    }
     toast((message || `Subtitles “${name}” shared with everyone.`) + note, '', note ? 8000 : 0);
   }
 
@@ -297,6 +319,7 @@ export class Movie {
       }
       asRoom = choice === 'room';
     }
+    const seq = (this._loadSeq = (this._loadSeq || 0) + 1);
     this.loadingMovie = true;
     this.loadingRemote = !!file.remote;
     this.loadingPeers = !!file.peerOnly;
@@ -306,24 +329,34 @@ export class Movie {
       await this.player.load(file, { audioIndex: asRoom ? 0 : s.audio });
     } catch (err) {
       console.error(err);
+      // Cancelled, or another file was chosen meanwhile: this load's failure is no longer anyone's business (and
+      // unloading now would close the file that replaced it).
+      if (seq !== this._loadSeq || (this.player.file && this.player.file !== file)) {
+        file.close?.();
+        return;
+      }
       toast(err.userMessage || (file.remote && err.remote ? err.message : 'Could not open this file: ' + (err.message || err)), 'warn', err.permanent ? 25000 : 0);
       this.player.unload();
       this.loadingMovie = false;
       this._renderStage();
       return;
     }
-    if (!this.loadingMovie || this.player.file !== file) return; // cancelled
+    if (seq !== this._loadSeq || !this.loadingMovie || this.player.file !== file) return; // cancelled
     this.loadingMovie = false;
     // Prime playback inside this user gesture so later remote "play" commands
     // aren't blocked by autoplay rules (Safari).
     const v = this.player.video;
+    let handed = false; // the file was passed to the sync (setLocalFile, below): from then on fileMatches is about it
     if (v.paused) {
       const wasMuted = v.muted;
       v.muted = true;
       this.sync.expectMediaChange(2000);
       v.play().then(() => {
         this.sync.expectMediaChange(1000);
-        if (this.sync.state.paused) v.pause();
+        // Only the permission was wanted: until the sync has seeked to the room's position (setLocalFile, below,
+        // may still be waiting for a dialog), don't let the film run, and never audibly from 0:00. Before then,
+        // fileMatches still speaks of the copy this file replaces, so it cannot say whether this one may play.
+        if (!handed || this.sync.state.paused || !this.sync.fileMatches) v.pause();
         v.muted = wasMuted;
       }).catch(() => { v.muted = wasMuted; });
     }
@@ -351,6 +384,7 @@ export class Movie {
       }
       asRoom = choice === 'room';
     }
+    handed = true;
     this.sync.setLocalFile(info, asRoom);
     if (asRoom && file.drive?.folder) this._autoDriveSubtitle(file); // in the background: never holds up playback
     if (asRoom) {
@@ -388,7 +422,7 @@ export class Movie {
     let overlay = null;
     if (this.loadingMovie) {
       overlay = this._overlay('Opening movie…', this.loadingPeers ? 'Connecting to your friend…' : this.loadingRemote ? 'Connecting to Google Drive…' : 'Reading the file on your device.', 'Cancel', () => {
-        this.loadingMovie = false;
+        this._cancelLoad();
         this.player.unload();
         this._renderStage();
       });
@@ -483,7 +517,11 @@ export class Movie {
 
   _refreshVolume() {
     const v = this.player.video;
-    setIcon($('m-mute'), v.muted || v.volume === 0 ? 'volume-off' : 'volume');
+    if (v.volume > 0) this._lastVolume = v.volume; // what unmuting a slider at 0 goes back to
+    const silent = v.muted || v.volume === 0;
+    setIcon($('m-mute'), silent ? 'volume-off' : 'volume');
+    // Named after what a press does, as the icon shows.
+    setLabel($('m-mute'), `${silent ? 'Unmute' : 'Mute'} the movie, only for you (volume: ↑ / ↓)`);
     $('m-volume').value = v.muted ? 0 : v.volume;
   }
 
@@ -557,6 +595,7 @@ export class Movie {
     });
     bar.addEventListener('pointerleave', () => { if (!this._dragging) $('m-hover').hidden = true; });
     bar.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return; // a right-click (context menu) or a middle click does not seek
       this._dragging = true;
       try {
         bar.setPointerCapture(e.pointerId);
@@ -571,7 +610,12 @@ export class Movie {
       $('m-hover').hidden = true;
       this._userAction(() => this.sync.seek(timeAt(e.clientX)));
     });
-    bar.addEventListener('pointercancel', () => { this._dragging = false; });
+    bar.addEventListener('pointercancel', () => {
+      // The browser took the pointer (a scroll, a system gesture): no seek, and the bar shows the time again.
+      this._dragging = false;
+      $('m-hover').hidden = true;
+      this._renderTime();
+    });
     bar.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowLeft') this.sync.seek(Math.max(0, this._pos() - this.seekStep));
       else if (e.key === 'ArrowRight') this.sync.seek(this._pos() + this.seekStep);

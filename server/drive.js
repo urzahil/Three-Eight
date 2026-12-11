@@ -69,8 +69,10 @@ const ext = (name) => (String(name).match(/\.([A-Za-z0-9]+)$/)?.[1] || '').toLow
 function kindOf(f) {
   if (f.mimeType === FOLDER) return 'folder';
   if (f.mimeType === SHORTCUT) return null; // even one named movie.mkv
-  const e = ext(f.name);
   const mime = String(f.mimeType).toLowerCase();
+  // Google Docs, Sheets, Slides...: not files with bytes to download (size 0), whatever the name says ("notes.srt").
+  if (mime.startsWith('application/vnd.google-apps.')) return null;
+  const e = ext(f.name);
   if (VIDEO_EXT.has(e)) return 'video';
   if (SUB_EXT.has(e)) return 'subtitle';
   if (OTHER_VIDEO_EXT.has(e)) return 'unsupported';
@@ -692,6 +694,9 @@ class GoogleDrive {
     const url = `${this.apiBase}/drive/v3/files/${GoogleDrive._id(fileId)}?alt=media&supportsAllDrives=true`;
     const res = await this._request(url, { headers: { Range: `bytes=${start}-${end}` }, signal, timeoutMs: 60_000 + len / 20_000 });
     try {
+      // Asked for bytes past the end: the file got shorter (replaced in Drive). Ask for its metadata again next time
+      // rather than keep failing until the cached one expires.
+      if (res.status === 416) this._metas.delete(fileId);
       if (res.status !== 206 && !(res.status === 200 && start === 0 && end === size - 1)) {
         if (res.ok) {
           await res.body?.cancel().catch(noop);
@@ -703,6 +708,8 @@ class GoogleDrive {
       if (res.status === 206) {
         const cr = String(res.headers.get('content-range') || '').trim();
         if (cr !== `bytes ${start}-${end}/${size}`) {
+          const total = /\/(\d+)$/.exec(cr)?.[1];
+          if (total && Number(total) !== size) this._metas.delete(fileId); // another size: the file was replaced
           await res.body?.cancel().catch(noop);
           throw new DriveError('Google Drive sent a different part of the file than asked for.', 502, { retryable: true });
         }

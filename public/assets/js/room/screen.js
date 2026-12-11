@@ -22,6 +22,12 @@ export class Screen {
 
     this.screen.addEventListener('change', async () => {
       this.screenSince = this.screen.active ? this.signaling.now() : 0;
+      if (this.screen.active) {
+        // A movie or another share started while the picker was open: give way before sending anything to anyone.
+        // stop() fires 'change' again, which does the rest.
+        this._screenConflicts();
+        if (!this.screen.active) return;
+      }
       this._renderScreen(); // at once: the picker is closed
       await this.mesh.setScreenTrack(this.screen.track);
       if (this.left) return;
@@ -82,9 +88,10 @@ export class Screen {
     if (this._movieActive()) return toast('Close the movie first: a movie and a screen share can’t run at the same time.', 'warn');
     const other = this._remoteSharer();
     if (other) return toast(`${this.profileOf(other.id).name} is sharing their screen. Only one person can share at a time.`, 'warn');
-    this._renderShareButton();
     try {
-      await this.screen.start();
+      const started = this.screen.start(); // sets `pending` at once
+      this._renderShareButton(); // disabled while the picker is open
+      await started;
     } catch (err) {
       // Closing the picker without choosing is a NotAllowedError too: say nothing then.
       if (err.name === 'NotAllowedError' && /system/i.test(err.message)) toast('Your system blocked screen recording. Allow it for this browser in the system settings, then try again.', 'warn', 10000);
@@ -142,7 +149,15 @@ export class Screen {
 
   _toggleScreenFullscreen() {
     const box = $('screen-box');
+    const video = $('screen-video');
     if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    else (box.requestFullscreen || box.webkitRequestFullscreen)?.call(box)?.catch?.(() => {});
+    else if (box.requestFullscreen || box.webkitRequestFullscreen) (box.requestFullscreen || box.webkitRequestFullscreen).call(box)?.catch?.(() => {});
+    else if (video.webkitEnterFullscreen) {
+      try {
+        video.webkitEnterFullscreen(); // iPhone: only a <video> can go full screen
+      } catch {
+        /* no picture yet */
+      }
+    }
   }
 }

@@ -94,12 +94,27 @@ export class RemoteFile {
    * returns the explaining Error, or null when the file can be read (so the failure is something else).
    */
   async diagnoseFailure() {
-    const at = Math.floor(this.size / 2 / this.blockSize) * this.blockSize;
+    if (!(this.size > 0)) return null;
+    // One byte, straight from the server: not through the cache (a cached block would say nothing about it).
+    const at = Math.floor(this.size / 2);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
     try {
-      await this.lite().slice(at, at + 1).arrayBuffer();
-      return null;
-    } catch (err) {
-      return err?.remote ? err : null;
+      let res;
+      try {
+        res = await this.request(at, at, ctrl.signal, { small: true });
+      } catch (err) {
+        if (err?.remote) return err;
+        return this._netError(err, ctrl.signal.aborted);
+      }
+      if (res.status === 206 || res.status === 200) {
+        if (res.status === 200) ctrl.abort(); // the whole file: we only wanted to know that it answers
+        else res.body?.cancel?.().catch?.(noop);
+        return null;
+      }
+      return await this._errorFor(res);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -246,14 +261,21 @@ export class RemoteFile {
 
   /** Runs [first, last] of pieces (of `pieceSize` bytes, a multiple of the block size) that are completely cached. */
   cachedPieces(pieceSize) {
+    // From the cached blocks (at most the cache's worth), not by testing every piece of the file: this runs every
+    // second, and a long film has thousands of pieces.
+    const bs = this.blockSize;
+    const counts = new Map(); // piece -> cached blocks of it
+    for (const i of this.blocks.keys()) {
+      const p = Math.floor((i * bs) / pieceSize);
+      counts.set(p, (counts.get(p) || 0) + 1);
+    }
+    const blocksOf = (p) => Math.ceil((Math.min(this.size, (p + 1) * pieceSize) - p * pieceSize) / bs);
+    const full = [...counts].filter(([p, c]) => c === blocksOf(p)).map(([p]) => p).sort((x, y) => x - y);
     const out = [];
-    const n = Math.ceil(this.size / pieceSize);
     let run = null;
-    for (let p = 0; p < n; p++) {
-      if (this.isCached(p * pieceSize, Math.min(this.size, (p + 1) * pieceSize))) {
-        if (run) run[1] = p;
-        else out.push((run = [p, p]));
-      } else run = null;
+    for (const p of full) {
+      if (run && p === run[1] + 1) run[1] = p;
+      else out.push((run = [p, p]));
     }
     return out;
   }
@@ -338,6 +360,9 @@ export class RemoteFile {
       try {
         res = await this.request(start, end - 1, ctrl.signal, { small });
       } catch (err) {
+        // An error that already explains itself (the swarm's: nobody shares the film, it was closed) keeps its
+        // words and whether retrying can help; only a failed fetch is a network error.
+        if (err instanceof RemoteError || err?.remote) throw err;
         throw this._netError(err, timedOut);
       }
       const whole = start === 0 && end === this.size;
@@ -346,16 +371,7 @@ export class RemoteFile {
           ctrl.abort(); // it would send the entire file
           throw new RemoteError('The server ignored the byte range request, so this file cannot be streamed.', { status: 200, permanent: true });
         }
-        const retry = res.status >= 500 || res.status === 429;
-        let err = null;
-        try {
-          err = this.explain ? await this.explain(res) : null;
-        } catch {
-          /* fall back to a generic message */
-        }
-        if (!err) err = new Error(`The server answered with an error (${res.status}).`);
-        // `explain` may already know that retrying is pointless (e.g. a quota that is used up).
-        throw Object.assign(err, { remote: true, status: res.status, permanent: err.permanent ?? !retry });
+        throw await this._errorFor(res);
       }
       // A right-sized answer for the wrong offset would be cached as bytes it is not. A 206 without the header is
       // tolerated (some intermediaries drop it); one that names another range or another total is refused.
@@ -369,7 +385,8 @@ export class RemoteFile {
       }
       let data;
       try {
-        data = new Uint8Array(await res.arrayBuffer());
+        // The swarm hands its bytes along with the Response: no need to copy them through the stream again.
+        data = res.bytes instanceof Uint8Array ? res.bytes : new Uint8Array(await res.arrayBuffer());
       } catch (err) {
         throw this._netError(err, timedOut);
       }
@@ -382,6 +399,20 @@ export class RemoteFile {
       clearTimeout(timer);
       this.abort.signal.removeEventListener('abort', onClose);
     }
+  }
+
+  /** The Error for an error response. */
+  async _errorFor(res) {
+    const retry = res.status >= 500 || res.status === 429;
+    let err = null;
+    try {
+      err = this.explain ? await this.explain(res) : null;
+    } catch {
+      /* fall back to a generic message */
+    }
+    if (!err) err = new Error(`The server answered with an error (${res.status}).`);
+    // `explain` may already know that retrying is pointless (e.g. a quota that is used up).
+    return Object.assign(err, { remote: true, status: res.status, permanent: err.permanent ?? !retry });
   }
 
   _netError(err, timedOut) {

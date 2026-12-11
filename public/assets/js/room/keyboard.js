@@ -1,7 +1,7 @@
 // Keyboard shortcuts.
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
-import { $ } from './util.js';
+import { $, pipState } from './util.js';
 import { ScreenShare } from '../media.js';
 
 /**
@@ -45,11 +45,14 @@ export class Keyboard {
     // Also attached to the Picture-in-Picture document while it is open.
     this._onKeydown = (e) => {
       if (this.left) return; // the page stays open on "You left the room": no camera, mic or fullscreen from here
-      if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
+      // The target is an element, or the document itself (nothing focused, e.g. in the floating window).
+      const el = typeof e.target?.closest === 'function' ? e.target : null;
+      const doc = el ? el.ownerDocument : e.target?.nodeType === 9 ? e.target : document;
+      if (el?.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
       // A modal dialog owns the keyboard, even when focus is on the page behind it (after a click on the backdrop).
-      if (modalOpen(e.target.ownerDocument)) return;
+      if (modalOpen(doc)) return;
       // Space on a focused button, link or similar presses that control: it must not pause the movie for everyone.
-      if (e.key === ' ' && e.target.closest(ACTIVATES_ON_SPACE)) return;
+      if (e.key === ' ' && el?.closest(ACTIVATES_ON_SPACE)) return;
       const movie = !$('stage').hidden && this.sync.fileMatches;
       // Caps Lock gives "K" without Shift: the same shortcut. Shift + letter stays free ("?" is Shift + "/" on many
       // layouts, and not a letter).
@@ -77,7 +80,7 @@ export class Keyboard {
           break;
         case '?':
           // Not from the floating window: the list opens in the main window, which may be hidden behind others.
-          if (e.target.ownerDocument !== document) return;
+          if (doc !== document) return;
           this.openShortcuts();
           break;
         case 'f':
@@ -96,10 +99,13 @@ export class Keyboard {
         case 'c':
           this.toggleSidebar('chat');
           break;
-        case 'p':
-          if (!movie || !this.player.loaded || !this.pipMode) return;
+        case 'p': {
+          // Closing works whatever the movie is now (another file may be loading): only opening needs ours.
+          const open = !!pipState.window || !!this.compactPip || !!this.roomPip || !!document.pictureInPictureElement;
+          if (!open && (!movie || !this.player.loaded || !this.pipMode)) return;
           this.togglePip();
           break;
+        }
         default:
           return;
       }

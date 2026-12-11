@@ -315,3 +315,56 @@ test('Content-Range of a 206 is checked: the right length at the wrong offset is
   serve(data, { behave: (c) => new Response(data.subarray(c.start, c.end + 1), { status: 206, headers: { 'Content-Range': `bytes ${c.start}-${c.end}/*` } }) });
   assert.deepEqual(await read(file(data), 0, BS), data.subarray(0, BS), 'an unknown total is fine');
 });
+
+test('diagnoseFailure asks the server even when the middle of the file is cached', async () => {
+  const data = makeData(8 * BS);
+  serve(data);
+  const f = file(data, { explain: async (res) => new Error(`explained ${res.status}`) });
+  await read(f, 0, data.length); // everything cached
+  const calls = serve(data, { behave: () => new Response('gone', { status: 403 }) });
+  const err = await f.diagnoseFailure();
+  assert.equal(calls.length, 1, 'a request was made');
+  assert.equal(calls[0].end - calls[0].start, 0, 'of one byte');
+  assert.equal(err?.message, 'explained 403');
+  const empty = new RemoteFile({ name: 'e', size: 0, url: 'https://example.test/e' });
+  assert.equal(await empty.diagnoseFailure(), null, 'an empty file: nothing to ask');
+});
+
+test('an error the request function already worded (the swarm\'s) keeps its message and permanence', async () => {
+  const data = makeData(4 * BS);
+  let calls = 0;
+  const f = new RemoteFile({
+    name: 'm', size: data.length, blockSize: BS, readAhead: false, minRequest: BS, retries: 3, backoff: 1, networkRetryDelay: 1,
+    request: async () => { calls++; throw new RemoteError('Nobody is sharing this movie right now.', { permanent: true }); },
+    networkError: () => new Error('your network is down'),
+  });
+  await assert.rejects(read(f, 0, BS), (e) => e instanceof RemoteError && e.permanent === true && /Nobody is sharing/.test(e.message));
+  assert.equal(calls, 1, 'permanent: not retried');
+});
+
+test('cachedPieces: from the cached blocks, in runs; a partial last piece counts once its blocks are there', async () => {
+  const data = makeData(10 * BS + 100); // pieces of 4 blocks: [0-3] [4-7] [8-10, the last one partial]
+  serve(data);
+  const f = file(data);
+  assert.deepEqual(f.cachedPieces(4 * BS), []);
+  await read(f, 0, 4 * BS); // piece 0
+  await read(f, 8 * BS, data.length); // piece 2 (partial)
+  assert.deepEqual(f.cachedPieces(4 * BS), [[0, 0], [2, 2]]);
+  await read(f, 4 * BS, 7 * BS); // most of piece 1
+  assert.deepEqual(f.cachedPieces(4 * BS), [[0, 0], [2, 2]]);
+  await read(f, 7 * BS, 8 * BS);
+  assert.deepEqual(f.cachedPieces(4 * BS), [[0, 2]]);
+});
+
+test('bytes handed along with a Response (the swarm\'s) are used as they are', async () => {
+  const data = makeData(2 * BS);
+  const f = new RemoteFile({
+    name: 'm', size: data.length, blockSize: BS, readAhead: false, minRequest: BS, retries: 0,
+    request: async (a, b) => {
+      const res = new Response(null, { status: 206, headers: { 'Content-Range': `bytes ${a}-${b}/${data.length}` } });
+      res.bytes = new Uint8Array(data.subarray(a, b + 1));
+      return res;
+    },
+  });
+  assert.deepEqual(await read(f, 0, data.length), data);
+});

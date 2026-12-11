@@ -34,7 +34,22 @@ export class Toolbar {
       else toast(`Your ${what} was disconnected.`, 'warn');
     });
     $('sidebar-close').onclick = () => this.toggleSidebar(null);
-    for (const tab of document.querySelectorAll('.tab')) tab.onclick = () => this._selectTab(tab.dataset.tab);
+    for (const tab of document.querySelectorAll('.tab')) {
+      tab.onclick = () => this._selectTab(tab.dataset.tab);
+      // A tablist: the arrows (and Home / End) move between the tabs. They must not reach the room's shortcuts,
+      // where Left / Right would seek the movie for everyone.
+      tab.onkeydown = (e) => {
+        const tabs = [...document.querySelectorAll('.tab')];
+        const i = tabs.indexOf(tab);
+        const to = { ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1 }[e.key];
+        if (to === undefined || e.altKey || e.ctrlKey || e.metaKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const next = tabs[(to + tabs.length) % tabs.length];
+        this._selectTab(next.dataset.tab);
+        next.focus();
+      };
+    }
     this._refreshToolbar();
     this._initPanelToggles();
   }
@@ -73,8 +88,8 @@ export class Toolbar {
       full = fs ? { bar: true, cams: true } : null;
       apply();
     };
-    document.addEventListener('fullscreenchange', onFs);
-    document.addEventListener('webkitfullscreenchange', onFs);
+    document.addEventListener('fullscreenchange', onFs, { signal: this.life });
+    document.addEventListener('webkitfullscreenchange', onFs, { signal: this.life });
     apply();
   }
 
@@ -127,7 +142,11 @@ export class Toolbar {
 
   _selectTab(tab) {
     this.tab = tab;
-    for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.tab === tab);
+    for (const t of document.querySelectorAll('.tab')) {
+      t.classList.toggle('active', t.dataset.tab === tab);
+      t.setAttribute('aria-selected', String(t.dataset.tab === tab));
+      t.tabIndex = t.dataset.tab === tab ? 0 : -1; // only the shown tab is in the Tab order
+    }
     $('tab-chat').hidden = tab !== 'chat';
     $('tab-people').hidden = tab !== 'people';
     if (tab === 'chat') {

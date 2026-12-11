@@ -14,6 +14,16 @@ function checkedCount(n, dv, headerBytes, entryBytes, what) {
   if (n > MAX_SAMPLES || n * entryBytes > Math.max(0, dv.byteLength - headerBytes)) throw new Error(`${what}: impossible entry count ${n}`);
   return n;
 }
+// Top-level boxes looked at before giving up on finding the moov box (a real file has a handful).
+const MAX_TOP_BOXES = 4096;
+// The largest single sample read: a frame of 8K intra video is a few MiB; a size beyond this is damage or a trap.
+export const MAX_SAMPLE_BYTES = 64 * 1024 * 1024;
+// Samples of an audio track read in one batch (a batch is normally 3 s; with zero durations it would be all of them).
+const MAX_AUDIO_BATCH = 4096;
+// The smallest config boxes the codec strings are read from (bytes of payload).
+const MIN_CFG = { avcC: 4, hvcC: 23, av1C: 4, vpcC: 8 };
+/** A DataView over one box's payload only: reads past its end throw instead of reading the next box. */
+const boxView = (b, x) => new DataView(b.buffer, b.byteOffset + x.dataStart, x.end - x.dataStart);
 const fourcc = (b, o) => String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
 
 function* boxes(b, start, end) {
@@ -72,7 +82,12 @@ export class Mp4Demuxer {
   async _init() {
     let pos = 0;
     let moov = null;
+    let seen = 0;
     while (pos + 8 <= this.file.size) {
+      if (++seen > MAX_TOP_BOXES) {
+        if (moov) break;
+        throw new Error('No moov box found');
+      }
       const h = await this.src.read(pos, 16);
       const dv = new DataView(h.buffer, h.byteOffset, h.byteLength);
       let size = dv.getUint32(0);
@@ -84,7 +99,7 @@ export class Mp4Demuxer {
         hdr = 16;
       } else if (size === 0) size = this.file.size - pos;
       if (size < hdr) break;
-      if (type === 'moov') moov = { pos, size };
+      if (type === 'moov') moov = { pos, size, hdr };
       if (type === 'moof') this.fragmented = true;
       pos += size;
       if (moov && this.fragmented) break;
@@ -92,14 +107,23 @@ export class Mp4Demuxer {
     if (!moov) throw new Error('No moov box found');
     if (moov.size > 256 * 1024 * 1024) throw new Error('moov box too large');
     const b = await this.src.read(moov.pos, moov.size);
-    const mvhd = find(b, 8, b.length, ['mvhd']);
+    // The moov's children start after its header: 8 bytes, or 16 with a 64-bit size.
+    const mvhd = find(b, moov.hdr, b.length, ['mvhd']);
     if (mvhd) {
-      const dv = new DataView(b.buffer, b.byteOffset + mvhd.dataStart);
-      const v = b[mvhd.dataStart];
-      this.movieTimescale = v === 1 ? dv.getUint32(20) : dv.getUint32(12);
-      this.duration = v === 1 ? (dv.getUint32(24) * 0x100000000 + dv.getUint32(28)) / this.movieTimescale : dv.getUint32(16) / this.movieTimescale;
+      try {
+        const dv = boxView(b, mvhd);
+        const v = dv.getUint8(0);
+        const scale = v === 1 ? dv.getUint32(20) : dv.getUint32(12);
+        if (scale > 0) {
+          this.movieTimescale = scale;
+          const d = (v === 1 ? dv.getUint32(24) * 0x100000000 + dv.getUint32(28) : dv.getUint32(16)) / scale;
+          if (d > 0 && Number.isFinite(d)) this.duration = d;
+        }
+      } catch {
+        /* a truncated mvhd: no movie duration */
+      }
     }
-    for (const trak of findAll(b, 8, b.length, 'trak')) {
+    for (const trak of findAll(b, moov.hdr, b.length, 'trak')) {
       try {
         const t = this._parseTrak(b, trak);
         if (t) this.tracks.push(t);
@@ -119,21 +143,23 @@ export class Mp4Demuxer {
     if (!tkhd || !mdhd || !hdlr || !stbl) return null;
     const t = {};
     {
-      const v = b[tkhd.dataStart];
-      const dv = new DataView(b.buffer, b.byteOffset + tkhd.dataStart);
+      const dv = boxView(b, tkhd);
+      const v = dv.getUint8(0);
       t.id = v === 1 ? dv.getUint32(20) : dv.getUint32(12);
       const flags = dv.getUint32(0) & 0xffffff;
       t.isDefault = !!(flags & 1);
     }
     {
-      const v = b[mdhd.dataStart];
-      const dv = new DataView(b.buffer, b.byteOffset + mdhd.dataStart);
+      const dv = boxView(b, mdhd);
+      const v = dv.getUint8(0);
       t.timescale = v === 1 ? dv.getUint32(20) : dv.getUint32(12);
+      if (!(t.timescale > 0)) throw new Error('mdhd: timescale 0');
       const langOff = v === 1 ? 32 : 20;
       const l = dv.getUint16(langOff);
       t.language = l ? String.fromCharCode(((l >> 10) & 31) + 0x60, ((l >> 5) & 31) + 0x60, (l & 31) + 0x60) : 'und';
       if (!/^[a-z]{3}$/.test(t.language)) t.language = 'und';
     }
+    if (hdlr.end - hdlr.dataStart < 12) throw new Error('hdlr: too short');
     const handler = fourcc(b, hdlr.dataStart + 8);
     t.type = handler === 'vide' ? 'video' : handler === 'soun' ? 'audio' : ['sbtl', 'text', 'subt'].includes(handler) ? 'subtitle' : 'other';
     let name = td.decode(b.subarray(hdlr.dataStart + 24, hdlr.end)).replace(/\0/g, '').trim();
@@ -147,8 +173,8 @@ export class Mp4Demuxer {
     let adj = 0;
     const elst = find(b, trak.dataStart, trak.end, ['edts', 'elst']);
     if (elst) {
-      const v = b[elst.dataStart];
-      const dv = new DataView(b.buffer, b.byteOffset + elst.dataStart);
+      const dv = boxView(b, elst);
+      const v = dv.getUint8(0);
       const n = dv.getUint32(4);
       let o = 8;
       let emptyDelay = 0;
@@ -179,11 +205,15 @@ export class Mp4Demuxer {
     const type = entry.type;
     t.fourcc = type;
     if (t.type === 'video') {
-      const dv = new DataView(b.buffer, b.byteOffset + entry.dataStart);
+      const dv = boxView(b, entry);
+      if (entry.end - entry.dataStart < 78) throw new Error(`${type}: sample entry too short`);
       t.width = dv.getUint16(24);
       t.height = dv.getUint16(26);
       const kids = entry.dataStart + 78;
-      const cfg = (n) => find(b, kids, entry.end, [n]);
+      const cfg = (n) => {
+        const c = find(b, kids, entry.end, [n]);
+        return c && c.end - c.dataStart >= MIN_CFG[n] ? c : null; // too short to hold what the codec string is made of
+      };
       let codecString = null;
       if (type === 'avc1' || type === 'avc3') {
         const c = cfg('avcC');
@@ -204,10 +234,14 @@ export class Mp4Demuxer {
         const keep = ['avcC', 'hvcC', 'av1C', 'vpcC', 'colr', 'pasp', 'btrt'];
         const children = [...boxes(b, kids, entry.end)].filter((x) => keep.includes(x.type)).map((x) => b.slice(x.start, x.end));
         const head = b.slice(entry.dataStart, entry.dataStart + 78);
+        // data_reference_index: the init segment we build has one data reference, so it must be 1 (a MOV file may
+        // carry another value).
+        head[6] = 0;
+        head[7] = 1;
         t.sampleEntry = box(type, head, ...children);
       } else t.unsupported = `video codec ${type}`;
     } else if (t.type === 'audio') {
-      const dv = new DataView(b.buffer, b.byteOffset + entry.dataStart);
+      const dv = boxView(b, entry);
       const version = dv.getUint16(8);
       let channels = dv.getUint16(16);
       let rate = dv.getUint32(24) >>> 16;
@@ -314,12 +348,17 @@ export class Mp4Demuxer {
     const stsc = get('stsc');
     if (stsc && chunkOffsets.length) {
       const dv = dvAt(stsc);
-      const entries = dv.getUint32(4);
+      const entries = checkedCount(dv.getUint32(4), dv, 8, 12, 'stsc');
+      const chunks = chunkOffsets.length;
+      // Chunk numbers come from the file: kept within the chunks that exist, so a run that names a huge chunk
+      // number, or has zero samples per chunk, cannot loop billions of times.
+      const clampChunk = (v) => Math.min(chunks, Math.max(0, v));
       let sample = 0;
-      for (let e = 0; e < entries; e++) {
-        const first = dv.getUint32(8 + e * 12) - 1;
+      for (let e = 0; e < entries && sample < n; e++) {
+        const first = clampChunk(dv.getUint32(8 + e * 12) - 1);
         const per = dv.getUint32(12 + e * 12);
-        const nextFirst = e + 1 < entries ? dv.getUint32(8 + (e + 1) * 12) - 1 : chunkOffsets.length;
+        const nextFirst = e + 1 < entries ? clampChunk(dv.getUint32(8 + (e + 1) * 12) - 1) : chunks;
+        if (per === 0) continue;
         for (let c = first; c < nextFirst && sample < n; c++) {
           let off = chunkOffsets[c];
           for (let k = 0; k < per && sample < n; k++) {
@@ -392,6 +431,7 @@ export class Mp4Demuxer {
   async readSamples(t, from, to, maxGap = 1024 * 1024, src = this.src) {
     // Read [from, to) samples, merging nearby byte ranges into single reads.
     const out = [];
+    for (let k = from; k < to; k++) if (t.sizes[k] > MAX_SAMPLE_BYTES) throw new Error(`sample ${k}: impossible size ${t.sizes[k]}`);
     let i = from;
     while (i < to) {
       let j = i;
@@ -536,7 +576,7 @@ class Mp4Cursor {
       if (!t.sync) end = Math.min(t.count, start + 60);
     } else {
       const span = 3 * t.timescale;
-      while (end < t.count && t.dts[end] - t.dts[start] < span) end++;
+      while (end < t.count && end - start < MAX_AUDIO_BATCH && t.dts[end] - t.dts[start] < span) end++;
     }
     this.idx = end;
     const datas = await this.d.readSamples(t, start, end);

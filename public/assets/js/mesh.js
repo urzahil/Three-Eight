@@ -27,6 +27,11 @@ const DATA_LOW = 256 * 1024;
 // FILM_HIGH bytes of pieces, not behind every piece queued for that friend.
 const FILM_HIGH = 1024 * 1024;
 const FILM_LOW = 256 * 1024;
+// Film bytes that may wait in one peer's queue. The swarm serves a few pieces of 1 MiB at once per friend (and
+// waits for them to leave the queue before it takes more); this is the hard limit behind that.
+export const MAX_FILM_QUEUED = 16 * 1024 * 1024;
+// ICE candidates kept while the remote description is not set yet.
+const MAX_PENDING_CANDIDATES = 128;
 
 // Rebuilding a link: at most MAX_REBUILDS in a row without the channel opening, at least MIN_REBUILD_MS apart.
 const MAX_REBUILDS = 6;
@@ -177,7 +182,8 @@ export class ChunkSender {
     if (s.length <= CHUNK && !this.queue.length && this.dc.bufferedAmount <= DATA_HIGH) {
       try {
         this.dc.send(s);
-      } catch {
+      } catch (err) {
+        console.warn('data channel send failed', err);
         this.clear();
         return false;
       }
@@ -205,7 +211,8 @@ export class ChunkSender {
       const m = this.queue[0];
       try {
         dc.send(m.mid === null ? m.s : JSON.stringify({ type: '_chunk', mid: m.mid, i: m.i, n: m.n, d: m.s.slice(m.i * CHUNK, (m.i + 1) * CHUNK) }));
-      } catch {
+      } catch (err) {
+        console.warn(`data channel send failed: ${this.queue.length} queued messages dropped`, err);
         this.clear();
         return;
       }
@@ -219,6 +226,111 @@ export class ChunkSender {
   clear() {
     this.queue = [];
     this.queued = 0;
+  }
+}
+
+/**
+ * Binary film messages for one peer's film channel. A message goes to the channel while its buffer is at or below
+ * FILM_HIGH, otherwise it waits here. Every message carries a tag, so drop() can take back what was not yet handed
+ * to the channel, and whenSent(tag) tells when the last message with that tag left the queue (or was dropped).
+ * At most `maxQueued` bytes wait: a peer that stops reading cannot make us buffer without end.
+ */
+export class FilmQueue {
+  constructor(ch, maxQueued = MAX_FILM_QUEUED) {
+    this.ch = ch;
+    this.queue = []; // [{ buf, tag }]
+    this.queued = 0; // bytes in queue
+    this.maxQueued = maxQueued;
+    this.tags = new Map(); // tag -> messages with it in the queue
+    this.waiters = new Map(); // tag -> [resolve]
+  }
+
+  /** Returns false if the channel is not open, or the message does not fit in the queue. */
+  send(buf, tag = '', { urgent = false } = {}) {
+    if (this.ch.readyState !== 'open') return false;
+    if (urgent) {
+      try {
+        this.ch.send(buf);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (this.queued + buf.byteLength > this.maxQueued) return false;
+    this.queue.push({ buf, tag });
+    this.queued += buf.byteLength;
+    this.tags.set(tag, (this.tags.get(tag) || 0) + 1);
+    this.pump();
+    return true;
+  }
+
+  pump() {
+    const ch = this.ch;
+    while (this.queue.length && ch.readyState === 'open' && ch.bufferedAmount <= FILM_HIGH) {
+      const m = this.queue.shift();
+      this.queued -= m.buf.byteLength;
+      try {
+        ch.send(m.buf);
+      } catch {
+        this.queue.unshift(m); // counted as dropped by clear()
+        this.queued += m.buf.byteLength;
+        this.clear();
+        return;
+      }
+      this._left(m.tag);
+    }
+  }
+
+  /** Remove the queued (not yet handed to the channel) messages with this tag, or for which `tag(t)` is true. Returns the tags dropped. */
+  drop(tag) {
+    const match = typeof tag === 'function' ? tag : (t) => t === tag;
+    const gone = new Set();
+    if (!this.queue.length) return gone;
+    this.queue = this.queue.filter((m) => {
+      if (!match(m.tag)) return true;
+      this.queued -= m.buf.byteLength;
+      gone.add(m.tag);
+      this._left(m.tag);
+      return false;
+    });
+    return gone;
+  }
+
+  /** Resolves when no message with this tag waits in the queue any more (sent, dropped, or the queue cleared). */
+  whenSent(tag) {
+    if (!this.tags.get(tag)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const list = this.waiters.get(tag) || [];
+      list.push(resolve);
+      this.waiters.set(tag, list);
+    });
+  }
+
+  /** Bytes not yet delivered to the network: queued here or buffered by the channel. */
+  get backlog() {
+    return this.queued + (this.ch.readyState === 'open' ? this.ch.bufferedAmount : 0);
+  }
+
+  clear() {
+    this.queue = [];
+    this.queued = 0;
+    this.tags.clear();
+    const waiters = [...this.waiters.values()].flat();
+    this.waiters.clear();
+    for (const w of waiters) w();
+  }
+
+  _left(tag) {
+    const n = (this.tags.get(tag) || 1) - 1;
+    if (n > 0) {
+      this.tags.set(tag, n);
+      return;
+    }
+    this.tags.delete(tag);
+    const list = this.waiters.get(tag);
+    if (!list) return;
+    this.waiters.delete(tag);
+    for (const w of list) w();
   }
 }
 
@@ -250,8 +362,8 @@ class Peer {
     // the camera on/off later is just a replaceTrack() — no renegotiation.
     this.audioTx = pc.addTransceiver('audio', { direction: 'sendonly', streams: [mesh.outStream] });
     this.videoTx = pc.addTransceiver('video', { direction: 'sendonly', streams: [mesh.outStream] });
-    this.audioTx.sender.replaceTrack(mesh.tracks.audio || null);
-    this.videoTx.sender.replaceTrack(mesh.tracks.video || null);
+    this.audioTx.sender.replaceTrack(mesh.tracks.audio || null).catch(() => {});
+    this.videoTx.sender.replaceTrack(mesh.tracks.video || null).catch(() => {});
     // The screen gets its transceiver the first time we share (a renegotiation), so a room where nobody shares
     // has no extra media section. A link built during a share starts with it.
     this.screenTx = null;
@@ -288,10 +400,9 @@ class Peer {
 
     // Second negotiated channel (id 1): film pieces. Reliable and ordered, like the first.
     this.filmOpen = false;
-    this.filmQueue = []; // [{ buf, tag }] waiting for the buffer to drain
-    this.filmQueued = 0; // bytes in filmQueue
     this.film = pc.createDataChannel('film', { negotiated: true, id: 1, ordered: true });
     this.film.binaryType = 'arraybuffer';
+    this.filmOut = new FilmQueue(this.film);
     this.film.bufferedAmountLowThreshold = FILM_LOW;
     this.film.onopen = () => {
       this.filmOpen = true;
@@ -300,12 +411,11 @@ class Peer {
     this.film.onclose = () => {
       const was = this.filmOpen;
       this.filmOpen = false;
-      this.filmQueue = [];
-      this.filmQueued = 0;
+      this.filmOut.clear();
       // A peer we closed ourselves is reported by 'peer-removed'; a stale one must not disturb its replacement.
       if (was && !this.closed) this.mesh._emit('film-close', { peer: this });
     };
-    this.film.onbufferedamountlow = () => this._pumpFilm();
+    this.film.onbufferedamountlow = () => this.filmOut.pump();
     this.film.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) this.mesh._emit('film', { peer: this, data: ev.data });
     };
@@ -329,9 +439,14 @@ class Peer {
       if (pc.signalingState === 'stable' && !this.closed) this.mesh._applyBitrates();
     };
     pc.onnegotiationneeded = async () => {
+      if (this.closed) return;
       try {
         this.makingOffer = true;
+        // Set before the await: the signaling state is already have-local-offer while it runs, and an offer of
+        // theirs in that moment must not find an offer time of 0 (or an old one) and think ours long lost.
+        this.offerSentAt = Date.now();
         await pc.setLocalDescription();
+        if (this.closed) return;
         if (pc.localDescription?.type === 'offer') this.offerSentAt = Date.now();
         mesh.signaling.signal(id, { description: pc.localDescription, conn: this.connId });
       } catch (err) {
@@ -348,8 +463,13 @@ class Peer {
     this._attempts = 0;
     const watchdog = () => {
       this._watchdog = setTimeout(() => {
-        if (pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
-        if (++this._attempts > 4) return;
+        this._watchdog = 0;
+        if (this.closed || pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
+        if (++this._attempts > 4) {
+          // Never got the data channel open: ICE restarts did not help, a fresh connection may (rate-limited).
+          if (!this.open && this.dc.readyState !== 'open') this.mesh._channelClosed(this);
+          return;
+        }
         if (pc.signalingState === 'have-local-offer') {
           // Our offer (first or ICE restart) got no answer: lost on the way, e.g. while a socket reconnected. restartIce() does nothing
           // until the negotiation is over, so send the same offer again: answering it twice is harmless.
@@ -365,9 +485,21 @@ class Peer {
       }, 8000 + this._attempts * 4000);
     };
     watchdog();
+    this._rearmWatchdog = () => {
+      if (this._watchdog || this.closed) return;
+      this._attempts = 0;
+      watchdog();
+    };
     pc.onconnectionstatechange = () => {
+      if (this.closed) return;
       const s = pc.connectionState;
       this.mesh._emit('peer-state', { peer: this, state: s });
+      // A link that worked and drops (network change): the watchdog stopped once it was up, so start it again.
+      if (s === 'disconnected' || s === 'failed') this._rearmWatchdog();
+      if ((s === 'failed' || s === 'closed') && this.orphaned) {
+        this.mesh.removePeer(this.id); // gone while we were offline: nothing to restore
+        return;
+      }
       if (s === 'failed') {
         try {
           pc.restartIce();
@@ -412,20 +544,24 @@ class Peer {
 
   _preferCodecs(tx = this.videoTx) {
     // Prefer VP8/H.264 for video (hardware support everywhere), Opus for audio.
-    try {
-      const caps = RTCRtpReceiver.getCapabilities?.('video');
-      if (caps && tx.setCodecPreferences) {
-        const rank = (c) => (/vp8/i.test(c.mimeType) ? 0 : /h264/i.test(c.mimeType) ? 1 : /vp9/i.test(c.mimeType) ? 2 : 3);
-        const codecs = [...caps.codecs].sort((a, b) => rank(a) - rank(b));
-        tx.setCodecPreferences(codecs);
+    if (!tx.setCodecPreferences) return;
+    const rank = (c) => (/vp8/i.test(c.mimeType) ? 0 : /h264/i.test(c.mimeType) ? 1 : /vp9/i.test(c.mimeType) ? 2 : 3);
+    // Our video transceivers only send, so the codecs this browser can send are the ones to list. Some browsers
+    // (older Chrome) only accept the receiver's list, and a device that can decode a codec it cannot encode (AV1,
+    // HEVC) makes the receiver's list fail elsewhere: try the sender's first, then the receiver's.
+    for (const Kind of [globalThis.RTCRtpSender, globalThis.RTCRtpReceiver]) {
+      try {
+        const caps = Kind?.getCapabilities?.('video');
+        if (!caps) continue;
+        tx.setCodecPreferences([...caps.codecs].sort((a, b) => rank(a) - rank(b)));
+        return;
+      } catch {
+        /* this list was refused: try the next, else keep the defaults */
       }
-    } catch {
-      /* not supported, use defaults */
     }
   }
 
   handleSignal(data) {
-    if (data.description && data.conn) this.remoteConn = data.conn;
     // Process signaling messages strictly in order.
     this._queue = (this._queue || Promise.resolve()).then(() => this._handleSignal(data));
     return this._queue;
@@ -441,6 +577,8 @@ class Peer {
         const collision = d.type === 'offer' && !readyForOffer;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
+        // From now on this is the connection of theirs we negotiate with: candidates of any other one are dropped.
+        if (data.conn) this.remoteConn = data.conn;
         this.settingRemoteAnswer = d.type === 'answer';
         await pc.setRemoteDescription(d);
         this.settingRemoteAnswer = false;
@@ -451,7 +589,8 @@ class Peer {
         }
       } else if (data.candidate) {
         if (!pc.remoteDescription) {
-          this.pendingCandidates.push(data.candidate);
+          // Bounded: a peer could send candidates without ever sending a description.
+          if (this.pendingCandidates.length < MAX_PENDING_CANDIDATES) this.pendingCandidates.push(data.candidate);
           return;
         }
         try {
@@ -471,55 +610,28 @@ class Peer {
   }
 
   /**
-   * Send one binary film message (an ArrayBuffer or typed array). It goes out at once while the channel's
-   * buffer is below the high-water mark, otherwise it waits in a queue. `tag` lets dropFilm() remove it
-   * again. An `urgent` message (a few bytes) goes to the channel at once, ahead of the queue; it cannot be
-   * dropped. Returns false if the film channel is not open.
+   * Send one binary film message (an ArrayBuffer or typed array); see FilmQueue. An `urgent` message (a few bytes)
+   * goes to the channel at once, ahead of the queue; it cannot be dropped. Returns false if the film channel is not
+   * open, or the queue is full.
    */
-  sendFilm(buf, tag = '', { urgent = false } = {}) {
-    if (!this.filmOpen || this.film.readyState !== 'open') return false;
-    if (urgent) {
-      try {
-        this.film.send(buf);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    this.filmQueue.push({ buf, tag });
-    this.filmQueued += buf.byteLength;
-    this._pumpFilm();
-    return true;
+  sendFilm(buf, tag = '', opts = {}) {
+    if (!this.filmOpen) return false;
+    return this.filmOut.send(buf, tag, opts);
   }
 
-  _pumpFilm() {
-    const ch = this.film;
-    while (this.filmQueue.length && ch.readyState === 'open' && ch.bufferedAmount <= FILM_HIGH) {
-      const { buf } = this.filmQueue.shift();
-      this.filmQueued -= buf.byteLength;
-      try {
-        ch.send(buf);
-      } catch {
-        this.filmQueue = [];
-        this.filmQueued = 0;
-        return;
-      }
-    }
-  }
-
-  /** Remove queued (not yet handed to the channel) film messages with this tag. */
+  /** Remove queued (not yet handed to the channel) film messages with this tag (or matching it, a function). */
   dropFilm(tag) {
-    if (!this.filmQueue.length) return;
-    this.filmQueue = this.filmQueue.filter((m) => {
-      if (m.tag !== tag) return true;
-      this.filmQueued -= m.buf.byteLength;
-      return false;
-    });
+    return this.filmOut.drop(tag);
+  }
+
+  /** Resolves once no film message with this tag waits to be handed to the channel. */
+  whenFilmSent(tag) {
+    return this.filmOut.whenSent(tag);
   }
 
   /** Bytes of film data not yet delivered to the network (queued or buffered). */
   get filmBacklog() {
-    return this.filmQueued + (this.film.readyState === 'open' ? this.film.bufferedAmount : 0);
+    return this.filmOut.backlog;
   }
 
   _onData(raw) {
@@ -546,11 +658,14 @@ class Peer {
   close() {
     this.closed = true;
     clearTimeout(this._restartTimer);
+    clearTimeout(this._rebuildTimer);
     clearTimeout(this._watchdog);
     clearTimeout(this._staleCheck);
     clearInterval(this._sweepTimer);
     this.writer.clear();
+    this.filmOut.clear();
     this.chunks.clear();
+    this.pendingCandidates = [];
     try {
       this.dc.close();
       this.film.close();
@@ -624,6 +739,8 @@ export class Mesh extends EventTarget {
     this.names = new Map();
     signaling.addEventListener('peer-joined', (e) => {
       this.names.set(e.detail.id, e.detail.name);
+      const known = this.peers.get(e.detail.id);
+      if (known) known.orphaned = false; // a member again
       this._emit('peer-announced', { id: e.detail.id, name: e.detail.name });
     });
     signaling.addEventListener('peer-left', (e) => this.removePeer(e.detail.id));
@@ -642,8 +759,10 @@ export class Mesh extends EventTarget {
         // theirs is gone, and its description could never be applied to ours), or one our link cannot take:
         // only a fresh RTCPeerConnection of ours can get the negotiated channels open again.
         peer = this._rebuildLimited(from);
-      } else if (data.candidate && conn && peer.remoteConn && conn !== peer.remoteConn) {
-        return; // a candidate for a connection of theirs that this link does not (or no longer) negotiate with
+      } else if (data.description?.type !== 'offer' && conn && peer.remoteConn && conn !== peer.remoteConn) {
+        // An answer or a candidate of a connection of theirs that this link does not (or no longer) negotiate with:
+        // a late answer from an old one would otherwise make us drop every candidate of the current one.
+        return;
       }
       if (peer) peer.handleSignal(data);
     });
@@ -657,8 +776,15 @@ export class Mesh extends EventTarget {
         if (!have) this.addPeer(p.id, p.name);
         else if (!this._linkHealthy(have)) this.rebuildPeer(p.id, p.name); // we initiate, as a newcomer does
       }
-      for (const [id, peer] of this.peers) {
-        if (!ids.has(id) && peer.pc.connectionState !== 'connected') this.removePeer(id);
+      for (const [id, peer] of [...this.peers]) {
+        if (ids.has(id)) {
+          peer.orphaned = false;
+          continue;
+        }
+        // Not in the room any more. A link that still works is kept for now (the server may just not list them
+        // yet), but marked: when it drops, the peer is removed instead of rebuilt.
+        if (peer.pc.connectionState !== 'connected') this.removePeer(id);
+        else peer.orphaned = true;
       }
     });
     this._attempts = new Map(); // peerId -> rebuilds since its data channel was last open
@@ -699,8 +825,8 @@ export class Mesh extends EventTarget {
   _needsFreshPeer(peer) {
     if (peer.dc.readyState === 'closed') return true;
     const pc = peer.pc;
-    if (peer.open || peer.polite || pc.signalingState !== 'have-local-offer' || pc.remoteDescription) return false;
-    const wait = OFFER_STALE_MS - (Date.now() - (peer.offerSentAt || 0));
+    if (peer.open || peer.polite || peer.makingOffer || pc.signalingState !== 'have-local-offer' || pc.remoteDescription) return false;
+    const wait = OFFER_STALE_MS - (Date.now() - (peer.offerSentAt ?? Date.now()));
     if (wait <= 0) return true;
     if (peer._staleCheck) return false; // one pending check is enough
     peer._staleCheck = setTimeout(() => {
@@ -744,10 +870,15 @@ export class Mesh extends EventTarget {
    */
   _channelClosed(peer) {
     const id = peer.id;
+    if (peer.orphaned) {
+      this.removePeer(id); // they left while we were offline: no one to rebuild the link with
+      return;
+    }
     const n = this._attemptCount(id);
     if (n >= MAX_REBUILDS) return; // keeps failing: leave it to the user (reload) instead of looping forever
     const delay = (this.selfId < id ? 1000 : 8000) * 2 ** Math.min(n, 3);
-    setTimeout(() => {
+    clearTimeout(peer._rebuildTimer);
+    peer._rebuildTimer = setTimeout(() => {
       if (this.peers.get(id) !== peer || peer.closed || peer.dc.readyState === 'open') return;
       if (!this.signaling.joined) return; // 'reconnected' sorts the peers out once we are back
       this._rebuildLimited(id);
@@ -871,8 +1002,22 @@ export class Mesh extends EventTarget {
     return this.peers.get(id)?.sendFilm(buf, tag, opts) || false;
   }
 
+  /** Take back film messages queued for a peer (see Peer.dropFilm). Returns the tags dropped. */
   dropFilm(id, tag) {
-    this.peers.get(id)?.dropFilm(tag);
+    return this.peers.get(id)?.dropFilm(tag) || new Set();
+  }
+
+  /** Resolves once no film message with this tag waits in the queue for that peer. */
+  whenFilmSent(id, tag) {
+    return this.peers.get(id)?.whenFilmSent(tag) || Promise.resolve();
+  }
+
+  /** Bytes of film data not yet delivered to a peer (or to all of them, without an id). */
+  filmBacklog(id) {
+    if (id !== undefined) return this.peers.get(id)?.filmBacklog || 0;
+    let n = 0;
+    for (const p of this.peers.values()) n += p.filmBacklog;
+    return n;
   }
 
   broadcast(msg) {
