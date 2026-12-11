@@ -26,11 +26,13 @@ const { WebSocketServer } = require('ws');
 const { RoomStore, RoomError, parseDriveFolder } = require('./store');
 const { limiterKeys, forwardedAddress } = require('./ip');
 const { GoogleDrive, DriveError, ID_RE: DRIVE_ID_RE, FOLDER, kindOf, loadServiceAccount, parseRange, MiB } = require('./drive');
-const { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings } = require('./config');
+const { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles } = require('./config');
 
 // Settings that are set but unusable stop the server (see config.js) rather than silently change its behaviour.
-let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE;
+let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE, TLS_SETTING;
 try {
+  // Only one of TLS_CERT / TLS_KEY would quietly mean plain HTTP.
+  TLS_SETTING = tlsFiles(process.env);
   ADMIN_PASSWORD = adminPassword(process.env);
   // STUN/TURN URLs and credentials: a malformed entry would make every browser refuse to set up any call.
   ICE = iceSettings(process.env);
@@ -404,6 +406,8 @@ function sendFile(req, res, file) {
         }
         const stream = fs.createReadStream(file);
         stream.on('error', fail);
+        // The client went away mid-file: pipe() does not end the read stream then, which would keep its descriptor open.
+        res.on('close', () => stream.destroy());
         stream.pipe(res);
       } catch (e) {
         internalError(req, res, e);
@@ -654,15 +658,33 @@ const passwordChecks = new Gate(2, 32);
 const adminSessions = new Map(); // token -> expiry
 const MAX_ADMIN_SESSIONS = 256;
 
-function adminAuthed(req) {
-  const token = parseCookies(req).te_admin;
-  if (!token) return false;
-  const exp = adminSessions.get(token);
-  if (!exp || exp < Date.now()) {
-    adminSessions.delete(token);
-    return false;
+/**
+ * Every value of cookie `name` the request carries. A browser can hold two of the same name for different paths (an
+ * older version set te_admin for the whole site, this one for /api/admin only) and sends both, the longer path first.
+ */
+function cookieValues(req, name) {
+  const out = [];
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0 || part.slice(0, i).trim() !== name) continue;
+    try {
+      out.push(decodeURIComponent(part.slice(i + 1).trim()));
+    } catch {
+      /* not ours */
+    }
   }
-  return true;
+  return out;
+}
+
+function adminAuthed(req) {
+  let ok = false;
+  for (const token of cookieValues(req, 'te_admin')) {
+    if (!token) continue;
+    const exp = adminSessions.get(token);
+    if (exp && exp >= Date.now()) ok = true;
+    else adminSessions.delete(token);
+  }
+  return ok;
 }
 
 function safeEqual(a, b) {
@@ -1055,15 +1077,20 @@ async function handleApi(req, res, url) {
     // Logging in again and again (a script) must not grow the map without bound: the oldest sessions go first.
     while (adminSessions.size >= MAX_ADMIN_SESSIONS) adminSessions.delete(adminSessions.keys().next().value);
     adminSessions.set(token, Date.now() + ADMIN_SESSION_MS);
-    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ADMIN_SESSION_MS / 1000}${isHttps(req) ? '; Secure' : ''}`;
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+    // Only the admin API needs it: no other request of the site carries it.
+    const secure = isHttps(req) ? '; Secure' : '';
+    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${secure}`;
+    // An older version's cookie for the whole site goes: it would only be sent along for nothing.
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': [cookie, `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`] });
   }
 
   if (action === 'logout' && req.method === 'POST') {
     req.resume(); // the body is not needed
-    adminSessions.delete(parseCookies(req).te_admin);
+    for (const token of cookieValues(req, 'te_admin')) adminSessions.delete(token);
+    const secure = isHttps(req) ? '; Secure' : '';
     return sendJson(res, 200, { ok: true }, {
-      'Set-Cookie': `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isHttps(req) ? '; Secure' : ''}`,
+      // Also the cookie of an older version, which was set for the whole site.
+      'Set-Cookie': [`te_admin=; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=0${secure}`, `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`],
     });
   }
 
@@ -1250,7 +1277,7 @@ function route(req, res) {
 }
 
 // ---- TLS (TLS_CERT / TLS_KEY: HTTPS without a reverse proxy) ---------------------
-const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : null;
+const TLS_FILES = TLS_SETTING;
 const TLS_RELOAD_MS = 12 * 3600 * 1000;
 const readTlsFiles = () => ({ cert: fs.readFileSync(TLS_FILES.cert), key: fs.readFileSync(TLS_FILES.key) });
 let tlsInUse = TLS_FILES ? readTlsFiles() : null; // the file contents the server answers with
@@ -1567,7 +1594,15 @@ function originAllowed(req) {
   }
   if (ALLOWED_ORIGINS.has(o.origin)) return true;
   const host = String(req.headers.host || '').toLowerCase();
-  if (host && o.host === host) return true;
+  if (host && o.host === host) {
+    // A page of this very host, but only one served over http(s), and over the scheme this connection came by
+    // when that is known: our own TLS, or what a trusted proxy says. (Without either, a TLS-terminating proxy we
+    // are not told about may sit in front: both schemes are taken then.)
+    if (o.protocol !== 'http:' && o.protocol !== 'https:') return false;
+    const said = TRUSTED_HOPS > 0 && forwardedValue(req, 'x-forwarded-proto') !== '';
+    if (req.socket.encrypted || said) return o.protocol === (isHttps(req) ? 'https:' : 'http:');
+    return true;
+  }
   if (TRUSTED_HOPS > 0) {
     // nginx's "proxy_set_header Host $host" drops the port, so behind a trusted proxy the hostname alone may have to
     // match. Not any scheme or port, though: the scheme must be the one the proxy says it received (https <-> forwarded
@@ -1761,9 +1796,20 @@ server.listen(PORT, HOST, () => {
   if (TLS_FILES) console.log(`TLS certificate valid until ${certValidTo(tlsInUse.cert)}; it is read again on SIGHUP and every 12 hours.`);
 });
 
+let shuttingDown = false;
 function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const ws of wss.clients) ws.close(1001, 'server shutdown');
+  wss.close(); // no new sockets; stops the heartbeat
+  // Film responses can stream for hours: cut them, or server.close() would wait for them until the forced exit.
+  for (const set of driveStreams.values()) for (const entry of [...set]) entry.abort();
   server.close(() => process.exit(0));
+  server.closeIdleConnections?.(); // keep-alive connections with no request in flight
+  // A client that does not answer the close handshake (asleep, network gone) would hold the exit until the timeout.
+  setTimeout(() => {
+    for (const ws of wss.clients) ws.terminate();
+  }, 500).unref();
   setTimeout(() => process.exit(0), 2000).unref();
 }
 process.on('SIGTERM', shutdown);

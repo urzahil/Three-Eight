@@ -94,7 +94,7 @@ async function documentPip(browser) {
       icons: win.document.querySelectorAll('symbol').length > 10,
       styled: getComputedStyle(win.document.getElementById('movie-box')).position === 'fixed',
       placeholder: document.getElementById('stage').textContent,
-      renderOwner: room.player._rafWin === win,
+      renderOwner: room.player._renderWin === win, // the loop itself rests while paused without subtitles
     };
   });
   console.log('after open:', where);

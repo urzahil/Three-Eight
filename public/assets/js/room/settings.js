@@ -1,17 +1,35 @@
 // The settings dialog and the preferences it controls.
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
-import { $, store, setIcon, toast } from './util.js';
+import { $, store, setIcon, toast, setLabel } from './util.js';
 import { SUBTITLE_ENCODINGS } from '../player/subtitles.js';
-import { AudioOutput, outputOptions } from '../media.js';
+import { AudioOutput, inputOptions, optionFor, outputOptions } from '../media.js';
 
 const MAX_SUB_DELAY = 600; // seconds either way
 const SUB_DELAY_MOVIES = 50; // movies whose subtitle delay is remembered
 
+/** A list entry for a device choice from inputOptions/outputOptions; it keeps the ids merged into it (aliases). */
+export function deviceOption(o) {
+  const opt = new Option(o.label, o.id);
+  if (o.aliases) opt.dataset.aliases = JSON.stringify(o.aliases);
+  return opt;
+}
+
+/**
+ * Select the device `id` in a device list: its entry, or the entry it was merged into (see deviceEntries). With the
+ * device off (no track) the id is often '' (the default) or one the list no longer has: the first entry is then
+ * shown, which is the system's default, rather than a blank box.
+ */
+export function selectDevice(sel, id) {
+  const opts = [...sel.options].map((o) => ({ id: o.value, aliases: o.dataset?.aliases ? JSON.parse(o.dataset.aliases) : undefined }));
+  sel.value = optionFor(opts, id);
+  if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+}
+
 export class Settings {
   _updateSeekTitles() {
-    $('m-back').title = `Back ${this.seekStep} s (← or j)`;
-    $('m-fwd').title = `Forward ${this.seekStep} s (→ or l)`;
+    setLabel($('m-back'), `Back ${this.seekStep} s (← or j)`);
+    setLabel($('m-fwd'), `Forward ${this.seekStep} s (→ or l)`);
   }
 
   _initSettings() {
@@ -19,9 +37,14 @@ export class Settings {
       const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
       document.body.classList.toggle('fullscreen', fs);
       setIcon($('m-full'), fs ? 'shrink' : 'expand');
+      setLabel($('m-full'), fs ? 'Exit full screen (f)' : 'Full screen (f)');
+      // The shared screen's own button: in full screen only when its box is what fills the screen.
+      const screenFs = fs && (document.fullscreenElement || document.webkitFullscreenElement) === $('screen-box');
+      setIcon($('screen-full'), screenFs ? 'shrink' : 'expand');
+      setLabel($('screen-full'), screenFs ? 'Exit full screen' : 'Full screen');
     };
-    document.addEventListener('fullscreenchange', onFs);
-    document.addEventListener('webkitfullscreenchange', onFs);
+    document.addEventListener('fullscreenchange', onFs, { signal: this.life });
+    document.addEventListener('webkitfullscreenchange', onFs, { signal: this.life });
 
     const subScale = store.get('subScale', 1);
     $('subs-layer').style.setProperty('--sub-scale', subScale);
@@ -137,7 +160,7 @@ export class Settings {
 
   async _changeDevice(kind, deviceId) {
     if (!(await this.media.setDevice(kind, deviceId))) toast(`Could not start that ${kind === 'audio' ? 'microphone' : 'camera'}.`, 'warn');
-    $(`set-${kind}-dev`).value = this.media.currentDeviceId(kind); // the device actually in use
+    selectDevice($(`set-${kind}-dev`), this.media.currentDeviceId(kind)); // the device actually in use
     store.set('media', { ...store.get('media', {}), [kind === 'audio' ? 'audioDevice' : 'videoDevice']: this.media.deviceIds[kind] });
   }
 
@@ -146,8 +169,8 @@ export class Settings {
     const d = await this.media.devices();
     for (const kind of ['audio', 'video']) {
       const sel = $(`set-${kind}-dev`);
-      sel.replaceChildren(...d[kind].map((dev, i) => new Option(dev.label || `${kind === 'audio' ? 'Microphone' : 'Camera'} ${i + 1}`, dev.deviceId)));
-      sel.value = this.media.currentDeviceId(kind);
+      sel.replaceChildren(...inputOptions(d[kind], kind === 'audio' ? 'Microphone' : 'Camera').map(deviceOption));
+      selectDevice(sel, this.media.currentDeviceId(kind));
     }
     if (this.output) this._fillOutputList(outputOptions(d.output));
   }
@@ -171,7 +194,7 @@ export class Settings {
       toast('The speakers or headphones you chose are not available: sound plays through the default output.', 'warn');
     });
     out.addEventListener('change', () => {
-      if ($('settings-dialog').open) $('set-output-dev').value = out.id;
+      if ($('settings-dialog').open) selectDevice($('set-output-dev'), out.id);
     });
     this.media.addEventListener('devices', () => this._refreshOutput());
     this._refreshOutput(); // the saved choice, if it is there
@@ -203,24 +226,31 @@ export class Settings {
     this._outputWarned = true; // a choice that fails gets the toast below, not the one for a missing saved choice
     if (!(await this.output.choose(id))) toast('Could not play through that output: using the default one.', 'warn');
     const options = outputOptions((await this.media.devices()).output);
-    if (device && !options.some((o) => o.id === device.deviceId)) options.push({ id: device.deviceId, label: device.label || 'Chosen output' });
+    if (device && !options.some((o) => o.id === optionFor(options, device.deviceId))) options.push({ id: device.deviceId, label: device.label || 'Chosen output' });
     this._fillOutputList(options);
   }
 
   _fillOutputList(options) {
     const sel = $('set-output-dev');
     // The choice in use stays in the list even when the browser does not list it (Firefox, after its chooser).
-    if (this.output.id && !options.some((o) => o.id === this.output.id)) {
+    if (this.output.id && !options.some((o) => o.id === optionFor(options, this.output.id))) {
       const kept = [...sel.options].find((o) => o.value === this.output.id);
       options = [...options, { id: this.output.id, label: kept?.textContent || 'Chosen output' }];
     }
-    sel.replaceChildren(...options.map((o) => new Option(o.label, o.id)));
-    sel.value = this.output.id;
+    sel.replaceChildren(...options.map(deviceOption));
+    sel.value = optionFor(options, this.output.id);
   }
 
   async openSettings() {
-    $('set-name').value = this.name;
-    await this._fillDeviceLists();
-    $('settings-dialog').showModal();
+    // A double-click would open it twice (showModal on an open dialog throws InvalidStateError).
+    if (this._settingsOpening || $('settings-dialog').open) return;
+    this._settingsOpening = true;
+    try {
+      $('set-name').value = this.name;
+      await this._fillDeviceLists();
+      if (!this.left && !$('settings-dialog').open) $('settings-dialog').showModal();
+    } finally {
+      this._settingsOpening = false;
+    }
   }
 }

@@ -6,6 +6,9 @@ import { activeCues } from './subtitles.js';
 
 const MAX_WIDTH = 1280;
 const FPS = 30;
+// A wrapping unit: one CJK character (with any spaces after it), a run of other non-space characters, or spaces.
+const CJK = '\\u2e80-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef';
+const WORD_RE = new RegExp(`[${CJK}] *|[^ ${CJK}]+ *| +`, 'gu');
 const FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
 
 /** Parse our mini markup (<i>, <b>, <u>, "\n") into lines of styled runs, without the DOM. */
@@ -62,7 +65,16 @@ export class CompactPip extends EventTarget {
 
   /** Call directly from a click/keydown handler: requestPictureInPicture needs user activation. */
   async open() {
-    if (this.active) return;
+    if (this.active || this._opening) return; // a second tap while the first one is still opening
+    this._opening = true;
+    try {
+      await this._open();
+    } finally {
+      this._opening = false;
+    }
+  }
+
+  async _open() {
     const video = this.player.video;
     let w = video.videoWidth || 1280;
     let h = video.videoHeight || 720;
@@ -99,7 +111,11 @@ export class CompactPip extends EventTarget {
       this.close();
       throw err;
     }
-    if (this._closed) return;
+    if (this._closed) {
+      // close() ran while the window was opening: it could not end a PiP that was not there yet, so end it now.
+      if (document.pictureInPictureElement === proxy) document.exitPictureInPicture().catch(() => {});
+      return;
+    }
     this.active = true;
     this._startLoop();
     this.dispatchEvent(new Event('open'));
@@ -200,8 +216,15 @@ export class CompactPip extends EventTarget {
     let curW = 0;
     for (const run of runs) {
       ctx.font = this._font(run, fs);
-      // Words with their trailing spaces (no lookbehind: older Safari can't parse it).
-      for (const word of run.text.match(/[^ ]+ *| +/g) || []) {
+      // Words with their trailing spaces (no lookbehind: older Safari can't parse it). Chinese, Japanese and Korean
+      // text has no spaces: each of its characters may start a new line. So may each character of a word too wide
+      // for a line on its own (a long URL).
+      const words = [];
+      for (const word of run.text.match(WORD_RE) || []) {
+        if (word.trim().length > 1 && ctx.measureText(word).width > maxW) words.push(...(word.match(/\S */gu) || [word]));
+        else words.push(word);
+      }
+      for (const word of words) {
         const width = ctx.measureText(word).width;
         if (curW + width > maxW && cur.length && word.trim()) {
           out.push(cur);
@@ -267,6 +290,7 @@ export class CompactPip extends EventTarget {
     this.canvas = null;
     this._ctx = null;
     this.lastText = '';
-    if (wasActive || proxy) this.dispatchEvent(new Event('close'));
+    // Always, also when open() failed before the proxy existed (captureStream threw): the owner waits for it.
+    this.dispatchEvent(new Event('close'));
   }
 }

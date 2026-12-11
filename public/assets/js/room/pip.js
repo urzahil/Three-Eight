@@ -3,7 +3,7 @@
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
 import { CompactPip } from '../player/compactpip.js';
-import { $, store, toast, icon, setIcon, pipState } from './util.js';
+import { $, store, toast, icon, setIcon, pipState, setLabel } from './util.js';
 
 export class Pip {
   _initPip() {
@@ -25,8 +25,8 @@ export class Pip {
     video.addEventListener('enterpictureinpicture', () => this._refreshPip());
     video.addEventListener('leavepictureinpicture', () => this._refreshPip());
     // Compact mode puts a proxy <video> in PiP, not the movie element.
-    document.addEventListener('enterpictureinpicture', () => this._refreshPip(), true);
-    document.addEventListener('leavepictureinpicture', () => this._refreshPip(), true);
+    document.addEventListener('enterpictureinpicture', () => this._refreshPip(), { capture: true, signal: this.life });
+    document.addEventListener('leavepictureinpicture', () => this._refreshPip(), { capture: true, signal: this.life });
     this._initMobilePip();
   }
 
@@ -41,7 +41,12 @@ export class Pip {
 
   /** Closes the movie's PiP (not the cameras' window: it stays open when the movie closes). */
   closePip() {
-    if (pipState.kind === 'movie') pipState.window.close();
+    if (pipState.kind === 'movie') {
+      const win = pipState.window;
+      // Bring the movie box back now: the window's 'pagehide' comes later (or not at all once the room is gone).
+      this._onPipClosed();
+      win.close();
+    }
     this.compactPip?.close();
     // Native PiP (Safari) belongs to the movie's own <video>: it would otherwise float on after the movie or the room.
     if (document.pictureInPictureElement === this.player.video) document.exitPictureInPicture().catch(() => {});
@@ -71,6 +76,8 @@ export class Pip {
     } catch (err) {
       console.warn('Could not open compact picture-in-picture', err);
       pip.close();
+      if (this.compactPip === pip) this.compactPip = null; // or the PiP button would only ever try to close it
+      this._refreshPip();
       toast('Picture-in-picture is not available for this video.', 'warn');
       return;
     } finally {
@@ -178,7 +185,7 @@ export class Pip {
     this.player.renderer.layout();
     this.player.kickRenderLoop();
     if (win) win.requestAnimationFrame?.(() => this.player.renderer.layout());
-    if (!this.sync.state.paused && this.player.paused) this.player.play().catch(() => {});
+    if (!this.left && !this.sync.state.paused && this.player.paused) this.player.play().catch(() => {});
   }
 
   _onPipClosed() {
@@ -201,7 +208,11 @@ export class Pip {
   }
 
   closeCamsPip() {
-    if (pipState.kind === 'cams') pipState.window.close();
+    if (pipState.kind !== 'cams') return;
+    const win = pipState.window;
+    // Bring the cameras back now: the window's 'pagehide' comes later (or not at all once the room is gone).
+    this._onCamsPipClosed();
+    win.close();
   }
 
   /** Moves the camera grid into a floating window; a placeholder takes its place in the page. */
@@ -271,13 +282,13 @@ export class Pip {
     btn.classList.toggle('active', active);
     btn.disabled = cams;
     setIcon(btn, active ? 'pip-exit' : 'pip');
-    btn.title = cams ? 'The cameras are in the floating window' : active ? (pipState.kind === 'movie' ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)';
+    setLabel(btn, cams ? 'The cameras are in the floating window' : active ? (pipState.kind === 'movie' ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)');
     const camsBtn = $('m-pip-cams');
     const movieBusy = this._moviePipActive();
     camsBtn.classList.toggle('active', cams);
     camsBtn.disabled = movieBusy;
     setIcon(camsBtn, cams ? 'pip-exit' : 'pip-cams');
-    camsBtn.title = movieBusy ? 'The movie is in picture-in-picture' : cams ? 'Bring the cameras back' : 'Cameras in a floating window';
+    setLabel(camsBtn, movieBusy ? 'The movie is in picture-in-picture' : cams ? 'Bring the cameras back' : 'Cameras in a floating window');
     this._refreshRoomPipButton();
   }
 }

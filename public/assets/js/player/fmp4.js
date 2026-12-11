@@ -148,10 +148,13 @@ export function fragment(sequence, samples) {
   let o = 20;
   let mdatLen = 0;
   for (const s of samples) {
-    dv.setUint32(o, Math.max(0, Math.round(s.duration)));
+    // Times may have fractions of a tick (laced audio: 1024 samples at 48 kHz are 21.33 ms). Round the times, not
+    // each duration: durations rounded one by one lose (or gain) the fractions, and audio drifts from the video.
+    const dts = Math.round(s.dts);
+    dv.setUint32(o, Math.max(0, Math.round(s.dts + s.duration) - dts));
     dv.setUint32(o + 4, s.data.length);
     dv.setUint32(o + 8, s.key ? 0x02000000 : 0x01010000);
-    dv.setInt32(o + 12, Math.round(s.pts - s.dts));
+    dv.setInt32(o + 12, Math.round(s.pts) - dts);
     o += 16;
     mdatLen += s.data.length;
   }

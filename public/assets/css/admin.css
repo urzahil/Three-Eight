@@ -21,4 +21,6 @@ code { background: var(--bg); border: 1px solid var(--line); border-radius: var(
   .rooms tr { display: grid; grid-template-columns: 1fr auto; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .rooms td { border: 0; padding: 4px 8px; }
   .rooms td:last-child { grid-column: 1 / -1; text-align: left; white-space: normal; }
+  /* The head is hidden: each cell names its column (set by admin.js). The room name needs none. */
+  .rooms td[data-label]:not(:first-child)::before { content: attr(data-label) ": "; color: var(--muted); font-size: 12px; }
 }

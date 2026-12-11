@@ -4,6 +4,10 @@
 import { $, toast, randomId, linkify } from './util.js';
 
 const MAX_CHAT = 500;
+// A peer's clock may run a little ahead of ours; a timestamp further in the future is not believed (it would pin a
+// message below every later one, and a log full of them would make every real message look too old to show).
+export const MAX_CHAT_SKEW_MS = 60 * 1000;
+const MAX_SYSTEM = 200; // system lines kept in the log
 
 export class Chat {
   _initChat() {
@@ -28,7 +32,9 @@ export class Chat {
   /** A chat message from the network, made safe to show. One without text is dropped by _addChat(). */
   _cleanChat(m, peer) {
     if (!m || typeof m !== 'object') return { id: '', text: '' };
-    const ts = Number(m.ts);
+    const now = this.signaling.now();
+    let ts = Number(m.ts);
+    if (!(Number.isFinite(ts) && ts > 0 && ts <= now + MAX_CHAT_SKEW_MS)) ts = now;
     // History is relayed by a peer who could write anything: it never counts as one of my own messages.
     const from = peer ? peer.id : String(m.from || '').slice(0, 64);
     return {
@@ -36,7 +42,7 @@ export class Chat {
       from: !peer && from === this.id ? '' : from,
       name: String((peer ? this.profileOf(peer.id).name : m.name) || 'Guest').slice(0, 40),
       text: String(m.text || '').slice(0, 2000),
-      ts: Number.isFinite(ts) && ts > 0 && ts < 8.64e15 ? ts : this.signaling.now(),
+      ts,
     };
   }
 
@@ -85,11 +91,16 @@ export class Chat {
   }
 
   _systemMessage(text) {
+    const log = $('chat-log');
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     const el = document.createElement('div');
     el.className = 'msg system';
     el.dataset.ts = this.signaling.now();
     el.textContent = text;
-    $('chat-log').appendChild(el);
-    $('chat-log').scrollTop = $('chat-log').scrollHeight;
+    log.appendChild(el);
+    const system = log.querySelectorAll('.msg.system');
+    for (let i = 0; i < system.length - MAX_SYSTEM; i++) system[i].remove();
+    // Someone reading back up the log is not pulled down by "X joined".
+    if (atBottom) log.scrollTop = log.scrollHeight;
   }
 }

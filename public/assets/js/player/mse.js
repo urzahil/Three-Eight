@@ -15,6 +15,7 @@ const BEHIND = 20; // seconds kept behind the playhead
 // lands in a larger gap (the start of what is left after old data was evicted) never gets data by waiting,
 // so the feeder must reposition there; a browser only plays over gaps of about a frame.
 const GAP = 0.05;
+const MIN_AHEAD = 3; // the least kept ahead when the browser's buffer quota is small
 
 const MS = window.ManagedMediaSource || window.MediaSource;
 
@@ -106,14 +107,23 @@ export class Feeder {
         return true;
       } catch (err) {
         if (err.name !== 'QuotaExceededError' || attempt > 20) throw err;
-        // Buffer full: drop what's behind the playhead and keep less ahead. Also drop what lies beyond what we
-        // are filling: ranges left far ahead by earlier seeks (seek forward, then back) would otherwise fill the
-        // quota for good, and every retry would free nothing.
-        this.ahead = Math.max(10, this.ahead * 0.7);
+        // Buffer full: drop what's behind the playhead and keep less ahead (down to a few seconds: a device with a
+        // small quota and a high bitrate may not hold 10). Also drop what lies beyond that: ranges left far ahead by
+        // earlier seeks, or our own linear fill. If that cut into what we appended, continue from the cut, so the
+        // buffer has no hole.
+        this.ahead = Math.max(MIN_AHEAD, this.ahead * 0.7);
         const t = this.engine.video.currentTime;
         await this._remove(0, Math.max(0, t - 3));
-        const keep = Math.max(t + this.ahead, this.lastEnd) + 1;
-        if (keep < this.engine.ms.duration) await this._remove(keep, Infinity);
+        const keep = t + this.ahead + 1;
+        if (!(keep < this.engine.ms.duration)) {
+          await sleep(500);
+          continue;
+        }
+        await this._remove(keep, Infinity);
+        if (this.lastEnd > keep && gen === this.gen) {
+          this.reposition(keep - SHIFT); // a new generation: this append is dropped, run() goes on from `keep`
+          return false;
+        }
         await sleep(500);
       }
     }
@@ -121,8 +131,8 @@ export class Feeder {
 
   async _remove(start, end) {
     if (end <= start) return;
-    await this._whenIdle();
     try {
+      await this._whenIdle(); // a stuck buffer: nothing to remove from it, and nothing to throw about here
       this.sb.remove(start, end);
       await waitUpdate(this.sb, this.updateTimeoutMs);
     } catch {
@@ -132,10 +142,15 @@ export class Feeder {
 
   bufferedAhead(t) {
     const b = this.sb.buffered;
+    let ahead = 0;
     for (let i = 0; i < b.length; i++) {
-      if (b.start(i) - GAP <= t && b.end(i) >= t) return b.end(i) - t;
+      if (b.start(i) - GAP <= t && b.end(i) >= t) ahead = b.end(i) - t;
     }
-    return 0;
+    // What we appended since the last reposition counts too, even while the playhead is not inside it yet: a file
+    // whose first frame comes a little after the position we start at (B-frames, an edit list) leaves a gap there,
+    // and the buffer would otherwise look empty and be filled until the quota runs out.
+    if (this.lastEnd > t) ahead = Math.max(ahead, this.lastEnd - t);
+    return ahead;
   }
 
   /**
@@ -185,6 +200,11 @@ export class Feeder {
     this.gen++;
     const gen = this.gen;
     this.track = track;
+    // At once: run() must not read the old track's cursor (with the new generation) while we wait below, or it
+    // would append the old codec's fragments after changeType().
+    this.cursor = null;
+    this.lastEnd = -1;
+    this.eos = false;
     await this._whenIdle();
     try {
       if (this.engine.ms.readyState === 'open') this.sb.abort();
@@ -204,6 +224,16 @@ export class Feeder {
   }
 
   async run() {
+    try {
+      await this._run();
+    } catch (err) {
+      // Anything unexpected (a SourceBuffer that went away, a broken demuxer): report it rather than leave an
+      // unhandled rejection and a feeder that silently stopped.
+      this.engine.fail(err);
+    }
+  }
+
+  async _run() {
     const engine = this.engine;
     while (!engine.destroyed) {
       this._skipMerged();
@@ -301,8 +331,23 @@ export class MseEngine extends EventTarget {
     this.url = URL.createObjectURL(this.ms);
     this.video.removeAttribute('src');
     this.video.src = this.url;
-    await new Promise((resolve) => this.ms.addEventListener('sourceopen', resolve, { once: true }));
+    // Until the MediaSource opens; or not at all, when we are destroyed first or the element fails to load it
+    // (then start() would wait for good).
+    const opened = await new Promise((resolve) => {
+      const done = (ok) => {
+        this.ms.removeEventListener('sourceopen', onOpen);
+        this.video.removeEventListener('error', onError);
+        this._stopStart = null;
+        resolve(ok);
+      };
+      const onOpen = () => done(true);
+      const onError = () => done(false);
+      this.ms.addEventListener('sourceopen', onOpen);
+      this.video.addEventListener('error', onError);
+      this._stopStart = () => done(false);
+    });
     if (this.destroyed) return;
+    if (!opened) throw new Error('The browser could not open the media stream.');
     const tracks = [videoTrack, audioTrack].filter(Boolean);
     for (const t of tracks) {
       const f = new Feeder(this, t);
@@ -313,7 +358,9 @@ export class MseEngine extends EventTarget {
       f.mime = f.track.mime;
       f.sb = this.ms.addSourceBuffer(f.track.mime);
     }
-    this.ms.duration = (this.demux.duration || 0) + SHIFT;
+    // Without a known duration (some files do not say) the browser works it out from what is appended: a duration
+    // of SHIFT would make it a film of 0 s.
+    if (this.demux.duration > 0) this.ms.duration = this.demux.duration + SHIFT;
     for (const f of this.feeders) await f._append(initSegment(f.track), f.gen);
     if (this.destroyed) return; // replaced while the init segments were appended: attach nothing to the element
     for (const f of this.feeders) f.reposition(movieTime);
@@ -368,6 +415,7 @@ export class MseEngine extends EventTarget {
 
   destroy() {
     this.destroyed = true;
+    this._stopStart?.();
     this.wake();
     this.video.removeEventListener('seeking', this._onSeeking);
     try {

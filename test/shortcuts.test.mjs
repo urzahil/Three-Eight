@@ -112,3 +112,21 @@ test('"?" from the picture-in-picture window does not open the list in the main 
   assert.deepEqual(calls, []);
   assert.equal(e.prevented, undefined);
 });
+
+test('a key pressed with nothing focused (the target is the document itself) still works', () => {
+  const { room, calls } = keyboardRoom();
+  const doc = globalThis.document;
+  doc.nodeType = 9;
+  const e = { key: 'm', shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, target: doc, preventDefault() { this.prevented = true; } };
+  assert.doesNotThrow(() => room._onKeydown(e));
+  assert.deepEqual(calls, ['mic']);
+  assert.equal(e.prevented, true);
+});
+
+test('"p" closes an open picture-in-picture even when the movie no longer matches', () => {
+  const { room, press, calls } = keyboardRoom({ movie: false });
+  assert.equal(press('p'), false, 'nothing to open without the movie');
+  room.compactPip = {};
+  assert.equal(press('p'), true);
+  assert.deepEqual(calls, ['pip']);
+});

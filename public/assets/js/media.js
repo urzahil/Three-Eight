@@ -87,6 +87,8 @@ export class LocalMedia extends EventTarget {
       return;
     }
     if (this.audioTrack) this.audioTrack.enabled = this.micOn;
+    // No camera came (blocked, missing, busy): show it as off, as setCam() does, so one press turns it on.
+    if (!this.videoTrack) this.camOn = false;
     this._watchEnded();
     this._emit('audio');
     this._emit('video');
@@ -171,19 +173,33 @@ export class LocalMedia extends EventTarget {
     return this.setMic(!this.micActive);
   }
 
+  /**
+   * Resolves to false if the microphone could not be turned on. A call overtaken by a newer one while it waited
+   * for the device resolves to true: the newer call decides, and reports its own failure.
+   */
   async setMic(on) {
+    const seq = (this._micSeq = (this._micSeq || 0) + 1);
     this.micOn = on;
     if (on && !this.audioTrack) await this._acquire('audio');
     if (this.audioTrack) this.audioTrack.enabled = this.micOn;
     this._watchEnded();
     this._emit('audio');
+    if (seq !== this._micSeq) return true;
     return !!this.audioTrack || !on;
   }
 
+  /** Like setMic(): false if the camera could not be turned on, true for a call a newer one overtook. */
   async setCam(on) {
+    const seq = (this._camSeq = (this._camSeq || 0) + 1);
     this.camOn = on;
     if (on) {
       if (!this.videoTrack) await this._acquire('video');
+      if (seq !== this._camSeq) {
+        // Turned off (or on again) meanwhile: _adopt() kept or dropped the track by the current camOn.
+        this._watchEnded();
+        this._emit('video');
+        return true;
+      }
       if (!this.videoTrack) this.camOn = false;
     } else if (this.videoTrack) {
       this.videoTrack.stop(); // turn the camera light off
@@ -212,7 +228,9 @@ export class LocalMedia extends EventTarget {
     const previousId = this.currentDeviceId(kind);
     this.deviceIds[kind] = deviceId;
     let ok = true;
-    if (!this.stopped && (kind === 'audio' || this.camOn)) {
+    // A device that is off is only remembered for later: a muted microphone without a track is not opened (no
+    // permission prompt, no recording indicator), nor a camera that is off.
+    if (!this.stopped && (kind === 'audio' ? this.micOn || !!old : this.camOn)) {
       // Stop the current device before opening the new one: phones (and some drivers) can't run two cameras at
       // once, so opening the new one first fails (NotReadableError on Android) or ends the current one (iOS).
       // Until the new track is in, the stopped one stays in place (no "camera off" flicker for anyone).
@@ -285,15 +303,57 @@ export function outputSupported(proto = globalThis.HTMLMediaElement?.prototype) 
   return !!proto && 'setSinkId' in proto;
 }
 
+// Chrome and Edge list the system's default device twice: once as an extra entry with the id 'default' ("Default -
+// Headset"), once under its own id ("Headset"); on Windows also as 'communications' ("Communications - Headset").
+const SYSTEM_ENTRIES = ['default', 'communications'];
+
 /**
- * The outputs the browser lists (MediaDeviceInfo of kind 'audiooutput') as choices [{ id, label }], the system's
- * default first. The default is '' (setSinkId('') follows the system), labelled as the browser names it ("Default -
- * Speakers") when it lists one. Entries without an id (listed before any permission) are left out.
+ * The devices of one kind (MediaDeviceInfo) with each device listed once: [{ id, label, aliases? }]. The 'default'
+ * entry stays (it follows the system) and the device it stands for is left out; the 'communications' entry is left
+ * out, its device stays. `aliases`: the ids of the entries left out that the kept one stands for, so a choice saved
+ * as one of them still shows as that entry. An extra entry is matched to its device by label (the browser names it
+ * "<word> - <device's label>", in the browser's language) and, when both have one, by groupId.
+ */
+export function deviceEntries(devices) {
+  const real = devices.filter((d) => !SYSTEM_ENTRIES.includes(d.deviceId));
+  const deviceOf = (extra) =>
+    extra && real.find((d) => d.deviceId && d.label && extra.label?.endsWith(` - ${d.label}`) && (!extra.groupId || !d.groupId || extra.groupId === d.groupId));
+  const def = devices.find((d) => d.deviceId === 'default');
+  const comm = devices.find((d) => d.deviceId === 'communications');
+  const defDevice = deviceOf(def);
+  const commDevice = deviceOf(comm);
+  const entries = [];
+  for (const d of devices) {
+    if (d === defDevice || (d === comm && commDevice)) continue;
+    const aliases = [];
+    if (d === def && defDevice) aliases.push(defDevice.deviceId);
+    if (commDevice && d === (commDevice === defDevice ? def : commDevice)) aliases.push('communications');
+    entries.push(aliases.length ? { id: d.deviceId, label: d.label, aliases } : { id: d.deviceId, label: d.label });
+  }
+  return entries;
+}
+
+/** The microphones or cameras as choices [{ id, label, aliases? }], each device once (see deviceEntries). */
+export function inputOptions(devices, noun) {
+  return deviceEntries(devices).map((e, i) => ({ ...e, label: e.label || `${noun} ${i + 1}` }));
+}
+
+/** The value of the choice in `options` that stands for the device `id` (itself, or the entry it was merged into). */
+export function optionFor(options, id) {
+  return options.find((o) => o.id === id)?.id ?? options.find((o) => o.aliases?.includes(id))?.id ?? id;
+}
+
+/**
+ * The outputs the browser lists (MediaDeviceInfo of kind 'audiooutput') as choices [{ id, label, aliases? }], each
+ * device once (see deviceEntries), the system's default first. The default is '' (setSinkId('') follows the system),
+ * labelled as the browser names it ("Default - Speakers") when it lists one. Entries without an id (listed before any
+ * permission) are left out.
  */
 export function outputOptions(outputs) {
-  const def = outputs.find((d) => d.deviceId === 'default');
-  const list = [{ id: '', label: def?.label || 'System default' }];
-  for (const d of outputs) if (d.deviceId && d.deviceId !== 'default') list.push({ id: d.deviceId, label: d.label || `Speakers ${list.length}` });
+  const entries = deviceEntries(outputs.filter((d) => d.deviceId));
+  const def = entries.find((e) => e.id === 'default');
+  const list = [def?.aliases ? { id: '', label: def.label || 'System default', aliases: def.aliases } : { id: '', label: def?.label || 'System default' }];
+  for (const e of entries) if (e !== def) list.push({ ...e, label: e.label || `Speakers ${list.length}` });
   return list;
 }
 
@@ -304,7 +364,7 @@ export function outputOptions(outputs) {
  */
 export function pickOutput(wanted, options) {
   if (!wanted) return { id: '', missing: false };
-  const ids = options.map((o) => o.id).filter(Boolean);
+  const ids = options.flatMap((o) => [o.id, ...(o.aliases || [])]).filter(Boolean);
   if (!ids.length || ids.includes(wanted)) return { id: wanted, missing: false };
   return { id: '', missing: true };
 }
@@ -485,6 +545,13 @@ export function audioContext() {
   }
   if (ctx.state === 'suspended') ctx.resume().catch(() => {});
   return ctx;
+}
+
+/** Leaving the room: close the shared AudioContext (its audio thread runs until then). A later call makes a new one. */
+export function closeAudioContext() {
+  const c = ctx;
+  ctx = null;
+  c?.close?.().catch(() => {});
 }
 
 /** Calls cb(level 0..1) ~15 times a second. Returns a stop function. */
