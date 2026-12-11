@@ -132,6 +132,8 @@ export class MobilePip {
     } catch (err) {
       console.warn('Could not open picture-in-picture', err);
       pip.close();
+      if (this.roomPip === pip) this.roomPip = null; // or the Float button would only ever try to close it
+      this._refreshPip();
       if (tapped) toast('Picture-in-picture is not available here.', 'warn');
       return;
     }

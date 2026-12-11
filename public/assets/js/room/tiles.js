@@ -2,25 +2,10 @@
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
 import { watchLevel } from '../media.js';
-import { $, store, toast, icon, setIcon, colorFor, initials } from './util.js';
+import { $, store, toast, icon, setIcon, colorFor, initials, canSetVolume } from './util.js';
 
 const PEER_VOLUME_NAMES = 100; // people whose volume (just for you) is remembered, by name
 const LONG_PRESS_MS = 500; // a touch held this long on a tile shows its volume control
-
-let volumeWorks = null;
-/** Does `volume` work on media elements? iOS Safari ignores it (always 1): only mute is offered there. */
-function canSetVolume() {
-  if (volumeWorks === null) {
-    const a = document.createElement('audio');
-    try {
-      a.volume = 0.5;
-    } catch {
-      /* read-only */
-    }
-    volumeWorks = a.volume === 0.5;
-  }
-  return volumeWorks;
-}
 
 export class Tiles {
   profileOf(peerId) {
@@ -71,6 +56,7 @@ export class Tiles {
       }
       t?.stopLevel?.();
       if (t) this.output?.detach(t.video);
+      t?.el.classList.remove('speaking');
       t?.el.remove();
       this.tiles.delete(peer.id);
       const prof = this.profiles.get(peer.id);
@@ -88,6 +74,7 @@ export class Tiles {
       const at = peer.stream.getAudioTracks()[0];
       if (at && t.levelTrack !== at) {
         t.stopLevel?.();
+        t.el.classList.remove('speaking');
         t.levelTrack = at;
         t.stopLevel = watchLevel(at, (l) => t.el.classList.toggle('speaking', l > 0.08 && this.profileOf(peer.id).audio));
       }
@@ -265,10 +252,16 @@ export class Tiles {
 
   _refreshSelfTile() {
     const t = this.tiles.get(this.id);
-    t.video.srcObject = this.media.videoTrack ? new MediaStream([this.media.videoTrack]) : null;
+    // Only for another camera track: a new stream for the same one (on every mic toggle) makes the picture flash.
+    const vt = this.media.videoTrack || null;
+    if (t.shownTrack !== vt || !vt !== !t.video.srcObject) {
+      t.shownTrack = vt;
+      t.video.srcObject = vt ? new MediaStream([vt]) : null;
+    }
     this._updateTile(this.id);
     if (this.media.audioTrack !== t.levelTrack) {
       t.stopLevel?.();
+      t.el.classList.remove('speaking'); // the old meter can no longer turn it off
       t.levelTrack = this.media.audioTrack;
       t.stopLevel = watchLevel(this.media.audioTrack, (l) => t.el.classList.toggle('speaking', l > 0.08 && this.media.micOn));
     }
@@ -283,6 +276,7 @@ export class Tiles {
     t.avatar.style.background = colorFor(id);
     t.el.classList.toggle('no-video', !p.video);
     t.micIcon.style.display = p.audio ? 'none' : '';
+    if (!p.audio) t.el.classList.remove('speaking'); // muted or no microphone: not speaking, whatever the meter said last
     this._refreshTileVolume(id); // its labels name them
   }
 

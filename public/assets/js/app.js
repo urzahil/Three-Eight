@@ -4,7 +4,7 @@ import { MovieSync } from './sync.js';
 import { MoviePlayer } from './player/player.js';
 import { LocalMedia, AudioOutput, outputOptions, watchLevel, audioContext } from './media.js';
 import { Swarm } from './player/swarm.js';
-import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState } from './room/util.js';
+import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState, roomFromPath } from './room/util.js';
 import { bindThemeSelect } from './theme.js';
 import { Tiles } from './room/tiles.js';
 import { Toolbar } from './room/toolbar.js';
@@ -51,7 +51,7 @@ function resetSession() {
 // ---------------------------------------------------------------------------
 // Entry
 // ---------------------------------------------------------------------------
-const roomName = decodeURIComponent(location.pathname.replace(/^\/+|\/+$/g, ''));
+const roomName = roomFromPath(location.pathname);
 
 // Installable app (PWA). Service workers need a secure context (HTTPS or localhost); elsewhere this is skipped.
 if ('serviceWorker' in navigator && window.isSecureContext) {
@@ -67,7 +67,9 @@ window.addEventListener('pageshow', (e) => {
 // Interface style pickers (start page, lobby, settings); a PiP window follows the change too.
 for (const select of document.querySelectorAll('select[data-theme-select]')) bindThemeSelect(select, () => [pipState.document]);
 
-if (!roomName) {
+if (roomName === null) {
+  showMessage('Room not found', 'This room link is not valid. Check the link with whoever invited you.');
+} else if (!roomName) {
   show('landing');
   // The installed app opens on "/": offer the room used last.
   $('landing-room').value = store.get('lastRoom', '');

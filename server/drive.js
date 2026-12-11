@@ -69,8 +69,10 @@ const ext = (name) => (String(name).match(/\.([A-Za-z0-9]+)$/)?.[1] || '').toLow
 function kindOf(f) {
   if (f.mimeType === FOLDER) return 'folder';
   if (f.mimeType === SHORTCUT) return null; // even one named movie.mkv
-  const e = ext(f.name);
   const mime = String(f.mimeType).toLowerCase();
+  // Google Docs, Sheets, Slides...: not files with bytes to download (size 0), whatever the name says ("notes.srt").
+  if (mime.startsWith('application/vnd.google-apps.')) return null;
+  const e = ext(f.name);
   if (VIDEO_EXT.has(e)) return 'video';
   if (SUB_EXT.has(e)) return 'subtitle';
   if (OTHER_VIDEO_EXT.has(e)) return 'unsupported';

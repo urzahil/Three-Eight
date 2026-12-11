@@ -288,3 +288,10 @@ test('a file replaced in Drive (same ID) is never served as a mix of the old and
   google.files.get(id(951)).data = v3;
   assert((await collect(drive.read(id(951), v3.length, 0, v3.length - 1))).equals(v3));
 });
+
+test('kindOf: Google Docs, Sheets and Slides are never videos or subtitles, whatever their name', () => {
+  const { kindOf } = require('../server/drive');
+  assert.strictEqual(kindOf({ name: 'notes.srt', mimeType: 'application/vnd.google-apps.document' }), null);
+  assert.strictEqual(kindOf({ name: 'plan.mp4', mimeType: 'application/vnd.google-apps.spreadsheet' }), null);
+  assert.strictEqual(kindOf({ name: 'talk.mkv', mimeType: 'application/vnd.google-apps.presentation' }), null);
+});

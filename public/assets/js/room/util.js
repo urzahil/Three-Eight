@@ -23,6 +23,29 @@ export const store = {
   },
 };
 
+let volumeWorks = null;
+/** Does `volume` work on media elements? iOS Safari ignores it (always 1): only mute is offered there. */
+export function canSetVolume() {
+  if (volumeWorks === null) {
+    const a = document.createElement('audio');
+    try {
+      a.volume = 0.5;
+    } catch {
+      /* read-only */
+    }
+    volumeWorks = a.volume === 0.5;
+  }
+  return volumeWorks;
+}
+
+/** The room named by a path such as "/Movie%20night", or null when its escapes are broken ("/%ZZ"). */
+export function roomFromPath(pathname) {
+  try {
+    return decodeURIComponent(pathname.replace(/^\/+|\/+$/g, ''));
+  } catch {
+    return null; // URIError
+  }
+}
 export function show(screen) {
   for (const id of ['landing', 'lobby', 'message', 'room']) $(id).hidden = id !== screen;
 }

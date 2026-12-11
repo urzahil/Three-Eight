@@ -287,12 +287,14 @@ export class MovieSync extends EventTarget {
   }
 
   play() {
+    if (!this.state.movie) return; // no film (closed for everyone): nothing to play, and nothing to tell the room
     // Play at the end starts over (from the start, not from where our copy happened to stop).
     const pos = this.atEnd() ? 0 : this.fileMatches ? this.player.time : this.expectedPosition();
     this._commit({ paused: false, pos, at: this.now() });
   }
 
   pause() {
+    if (!this.state.movie) return;
     const pos = this.fileMatches ? this.player.time : this.expectedPosition();
     this._commit({ paused: true, pos, at: this.now() });
   }
@@ -303,6 +305,7 @@ export class MovieSync extends EventTarget {
   }
 
   seek(pos) {
+    if (!this.state.movie) return;
     // Never past the end (skipping forward near the end, or a key held down): the position would run on beyond it.
     const d = this.state.movie?.duration || this.player.duration || 0;
     this._commit({ pos: Math.max(0, d > 0 ? Math.min(pos, d) : pos), at: this.now() });

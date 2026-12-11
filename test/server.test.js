@@ -1805,6 +1805,8 @@ test('config: an unusable setting stops the server with a message naming it', as
     [{ DRIVE_CACHE_MB: 'lots' }, /DRIVE_CACHE_MB=lots is not a number/],
     [{ STUN_URLS: 'stun.l.google.com:19302' }, /STUN_URLS: "stun.l.google.com:19302" is not a valid URL/],
     [{ TURN_URLS: 'turn:turn.example.com:3478', TURN_SECRET: '', TURN_USERNAME: '', TURN_PASSWORD: '' }, /TURN_URLS is set but TURN_SECRET/],
+    [{ TLS_CERT: '/x/cert.pem', TLS_KEY: '' }, /TLS_CERT is set but TLS_KEY is not/],
+    [{ TLS_CERT: '', TLS_KEY: '/x/key.pem' }, /TLS_KEY is set but TLS_CERT is not/],
   ]) {
     assert.match(await failedStart(env), re);
   }

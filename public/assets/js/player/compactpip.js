@@ -62,7 +62,16 @@ export class CompactPip extends EventTarget {
 
   /** Call directly from a click/keydown handler: requestPictureInPicture needs user activation. */
   async open() {
-    if (this.active) return;
+    if (this.active || this._opening) return; // a second tap while the first one is still opening
+    this._opening = true;
+    try {
+      await this._open();
+    } finally {
+      this._opening = false;
+    }
+  }
+
+  async _open() {
     const video = this.player.video;
     let w = video.videoWidth || 1280;
     let h = video.videoHeight || 720;
@@ -99,7 +108,11 @@ export class CompactPip extends EventTarget {
       this.close();
       throw err;
     }
-    if (this._closed) return;
+    if (this._closed) {
+      // close() ran while the window was opening: it could not end a PiP that was not there yet, so end it now.
+      if (document.pictureInPictureElement === proxy) document.exitPictureInPicture().catch(() => {});
+      return;
+    }
     this.active = true;
     this._startLoop();
     this.dispatchEvent(new Event('open'));
@@ -267,6 +280,7 @@ export class CompactPip extends EventTarget {
     this.canvas = null;
     this._ctx = null;
     this.lastText = '';
-    if (wasActive || proxy) this.dispatchEvent(new Event('close'));
+    // Always, also when open() failed before the proxy existed (captureStream threw): the owner waits for it.
+    this.dispatchEvent(new Event('close'));
   }
 }

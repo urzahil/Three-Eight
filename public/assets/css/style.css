@@ -222,10 +222,10 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 .subs { position: absolute; text-align: center; color: var(--sub-text); line-height: 1.22; font-weight: 600; padding: 0 4%; font-size: calc(var(--sub-scale, 1) * 1em); }
 .subs > div { margin-top: 0.1em; }
 .subs span { display: inline; text-shadow: 0 0 3px var(--sub-outline), 0 0 3px var(--sub-outline), 1px 1px 2px var(--sub-outline), -1px -1px 2px var(--sub-outline), 1px -1px 2px var(--sub-outline), -1px 1px 2px var(--sub-outline); white-space: pre-wrap; }
-.movie-overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; background: var(--movie-overlay); z-index: 2; }
+.movie-overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; background: var(--movie-overlay); z-index: 4; } /* above the controls: they do nothing while it shows */
 .movie-overlay .stack { max-width: 460px; align-items: center; }
 /* A short note over the picture, e.g. the volume after ↑ / ↓. */
-.movie-note { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); padding: 6px 14px; border-radius: var(--r-btn); background: var(--label-bg); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; z-index: 4; }
+.movie-note { position: absolute; left: 50%; top: 16px; transform: translateX(-50%); padding: 6px 14px; border-radius: var(--r-btn); background: var(--label-bg); font-size: 14px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; z-index: 5; }
 .movie-controls { position: absolute; left: 0; right: 0; bottom: 0; padding: 30px 12px 8px; background: linear-gradient(transparent, var(--controls-scrim)); transition: opacity 200ms; z-index: 3; }
 .seek-row { display: flex; align-items: center; gap: 10px; }
 .time { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--time-text); min-width: 44px; text-align: center; }

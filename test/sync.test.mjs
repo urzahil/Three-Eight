@@ -148,7 +148,7 @@ test('Mesh rebuild attempts decay after five minutes without a rebuild', async (
 
 test('local commits stay inside the ranges peers accept, even with bad inputs', () => {
   const { sync, sent } = makeSync();
-  sync.state = { ...sync.state, seq: Number.MAX_SAFE_INTEGER - 1 };
+  sync.state = { ...sync.state, seq: Number.MAX_SAFE_INTEGER - 1, movie: { name: 'A.mkv', size: 100, duration: 60 } };
   sync.seek(Infinity);
   sync.seek(NaN);
   sync.seek(1e300);
@@ -157,6 +157,7 @@ test('local commits stay inside the ranges peers accept, even with bad inputs', 
   for (const { state } of sent) assert.ok(cleanState(state), JSON.stringify(state));
   assert.equal(sync.state.seq, Number.MAX_SAFE_INTEGER - 1, 'never above what cleanState allows');
   const late = makeSync(Infinity);
+  late.sync.state = { ...late.sync.state, movie: { name: 'A.mkv', size: 100, duration: 60 } };
   late.sync.seek(10);
   assert.ok(cleanState(late.sync.state), 'a broken clock does not produce an invalid state');
   sync.destroy();
@@ -176,8 +177,8 @@ test('at the seq cap the arriving state wins: honest peers accept each other in 
   for (const [low, high] of [['aaaa-low-id', 'zzzz-high-id'], ['zzzz-high-id', 'aaaa-low-id']]) {
     const a = makeSync(1700000000000, low);
     const b = makeSync(1700000000000, high);
-    a.sync.state = { ...a.sync.state, seq: CAP, by: low };
-    b.sync.state = { ...b.sync.state, seq: CAP, by: high };
+    a.sync.state = { ...a.sync.state, seq: CAP, by: low, movie: { name: 'A.mkv', size: 100, duration: 60 } };
+    b.sync.state = { ...b.sync.state, seq: CAP, by: high, movie: { name: 'A.mkv', size: 100, duration: 60 } };
     a.sync.seek(10);
     assert.equal(a.sync.state.seq, CAP);
     b.sync._onMessage({ id: low, send() {} }, a.sent.at(-1));
@@ -594,4 +595,16 @@ test('destroy() removes the listeners on the mesh and the player', () => {
   sync.destroy();
   sync.mesh.dispatchEvent(new CustomEvent('message', { detail: { peer, msg: { type: 'sync-state' } } }));
   assert.equal(handled, 0);
+});
+
+test('without a film, play, pause and seek tell the room nothing (the controls behind "Movie closed")', () => {
+  const { sync, sent } = makeSync();
+  sync.state = { ...sync.state, movie: null };
+  sync.play();
+  sync.toggle();
+  sync.pause();
+  sync.seek(30);
+  assert.equal(sent.length, 0);
+  assert.equal(sync.state.movie, null);
+  sync.destroy();
 });

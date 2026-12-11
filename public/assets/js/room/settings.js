@@ -8,6 +8,15 @@ import { AudioOutput, outputOptions } from '../media.js';
 const MAX_SUB_DELAY = 600; // seconds either way
 const SUB_DELAY_MOVIES = 50; // movies whose subtitle delay is remembered
 
+/**
+ * Select the device `id` in a device list. With the device off (no track) the id is often '' (the default) or one
+ * the list no longer has: the first entry is then shown, which is the system's default, rather than a blank box.
+ */
+export function selectDevice(sel, id) {
+  sel.value = id;
+  if (sel.selectedIndex < 0 && sel.options.length) sel.selectedIndex = 0;
+}
+
 export class Settings {
   _updateSeekTitles() {
     $('m-back').title = `Back ${this.seekStep} s (← or j)`;
@@ -19,6 +28,10 @@ export class Settings {
       const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
       document.body.classList.toggle('fullscreen', fs);
       setIcon($('m-full'), fs ? 'shrink' : 'expand');
+      // The shared screen's own button: in full screen only when its box is what fills the screen.
+      const screenFs = fs && (document.fullscreenElement || document.webkitFullscreenElement) === $('screen-box');
+      setIcon($('screen-full'), screenFs ? 'shrink' : 'expand');
+      $('screen-full').title = screenFs ? 'Exit full screen' : 'Full screen';
     };
     document.addEventListener('fullscreenchange', onFs);
     document.addEventListener('webkitfullscreenchange', onFs);
@@ -137,7 +150,7 @@ export class Settings {
 
   async _changeDevice(kind, deviceId) {
     if (!(await this.media.setDevice(kind, deviceId))) toast(`Could not start that ${kind === 'audio' ? 'microphone' : 'camera'}.`, 'warn');
-    $(`set-${kind}-dev`).value = this.media.currentDeviceId(kind); // the device actually in use
+    selectDevice($(`set-${kind}-dev`), this.media.currentDeviceId(kind)); // the device actually in use
     store.set('media', { ...store.get('media', {}), [kind === 'audio' ? 'audioDevice' : 'videoDevice']: this.media.deviceIds[kind] });
   }
 
@@ -147,7 +160,7 @@ export class Settings {
     for (const kind of ['audio', 'video']) {
       const sel = $(`set-${kind}-dev`);
       sel.replaceChildren(...d[kind].map((dev, i) => new Option(dev.label || `${kind === 'audio' ? 'Microphone' : 'Camera'} ${i + 1}`, dev.deviceId)));
-      sel.value = this.media.currentDeviceId(kind);
+      selectDevice(sel, this.media.currentDeviceId(kind));
     }
     if (this.output) this._fillOutputList(outputOptions(d.output));
   }
@@ -219,8 +232,15 @@ export class Settings {
   }
 
   async openSettings() {
-    $('set-name').value = this.name;
-    await this._fillDeviceLists();
-    $('settings-dialog').showModal();
+    // A double-click would open it twice (showModal on an open dialog throws InvalidStateError).
+    if (this._settingsOpening || $('settings-dialog').open) return;
+    this._settingsOpening = true;
+    try {
+      $('set-name').value = this.name;
+      await this._fillDeviceLists();
+      if (!this.left && !$('settings-dialog').open) $('settings-dialog').showModal();
+    } finally {
+      this._settingsOpening = false;
+    }
   }
 }

@@ -35,7 +35,12 @@ export class Pip {
   }
 
   closePip() {
-    pipState.window?.close();
+    const win = pipState.window;
+    if (win) {
+      // Bring the movie box back now: the window's 'pagehide' comes later (or not at all once the room is gone).
+      this._onPipClosed();
+      win.close();
+    }
     this.compactPip?.close();
     // Native PiP (Safari) belongs to the movie's own <video>: it would otherwise float on after the movie or the room.
     if (document.pictureInPictureElement === this.player.video) document.exitPictureInPicture().catch(() => {});
@@ -65,6 +70,8 @@ export class Pip {
     } catch (err) {
       console.warn('Could not open compact picture-in-picture', err);
       pip.close();
+      if (this.compactPip === pip) this.compactPip = null; // or the PiP button would only ever try to close it
+      this._refreshPip();
       toast('Picture-in-picture is not available for this video.', 'warn');
       return;
     } finally {

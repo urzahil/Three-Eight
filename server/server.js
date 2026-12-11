@@ -26,11 +26,13 @@ const { WebSocketServer } = require('ws');
 const { RoomStore, RoomError, parseDriveFolder } = require('./store');
 const { limiterKeys, forwardedAddress } = require('./ip');
 const { GoogleDrive, DriveError, ID_RE: DRIVE_ID_RE, FOLDER, kindOf, loadServiceAccount, parseRange, MiB } = require('./drive');
-const { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings } = require('./config');
+const { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles } = require('./config');
 
 // Settings that are set but unusable stop the server (see config.js) rather than silently change its behaviour.
-let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE;
+let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE, TLS_SETTING;
 try {
+  // Only one of TLS_CERT / TLS_KEY would quietly mean plain HTTP.
+  TLS_SETTING = tlsFiles(process.env);
   ADMIN_PASSWORD = adminPassword(process.env);
   // STUN/TURN URLs and credentials: a malformed entry would make every browser refuse to set up any call.
   ICE = iceSettings(process.env);
@@ -1253,7 +1255,7 @@ function route(req, res) {
 }
 
 // ---- TLS (TLS_CERT / TLS_KEY: HTTPS without a reverse proxy) ---------------------
-const TLS_FILES = process.env.TLS_CERT && process.env.TLS_KEY ? { cert: process.env.TLS_CERT, key: process.env.TLS_KEY } : null;
+const TLS_FILES = TLS_SETTING;
 const TLS_RELOAD_MS = 12 * 3600 * 1000;
 const readTlsFiles = () => ({ cert: fs.readFileSync(TLS_FILES.cert), key: fs.readFileSync(TLS_FILES.key) });
 let tlsInUse = TLS_FILES ? readTlsFiles() : null; // the file contents the server answers with
