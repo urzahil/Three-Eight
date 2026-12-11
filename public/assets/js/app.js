@@ -2,7 +2,7 @@ import { Signaling } from './signaling.js';
 import { Mesh } from './mesh.js';
 import { MovieSync } from './sync.js';
 import { MoviePlayer } from './player/player.js';
-import { LocalMedia, AudioOutput, outputOptions, watchLevel, audioContext, closeAudioContext } from './media.js';
+import { LocalMedia, AudioOutput, inputOptions, optionFor, outputOptions, watchLevel, audioContext, closeAudioContext } from './media.js';
 import { Swarm } from './player/swarm.js';
 import { $, store, show, showMessage, toast, setIcon, colorFor, initials, randomId, randomSecret, mixin, pipState, roomFromPath } from './room/util.js';
 import { bindThemeSelect } from './theme.js';
@@ -162,16 +162,18 @@ async function startLobby(room) {
     if (!inLobby) return; // joined meanwhile: the room's Settings have their own lists
     for (const kind of ['audio', 'video']) {
       const sel = $(`lobby-${kind}-dev`);
-      sel.replaceChildren(...d[kind].map((dev, i) => new Option(dev.label || `${kind === 'audio' ? 'Microphone' : 'Camera'} ${i + 1}`, dev.deviceId)));
-      sel.value = media.currentDeviceId(kind);
+      const options = inputOptions(d[kind], kind === 'audio' ? 'Microphone' : 'Camera');
+      sel.replaceChildren(...options.map((o) => new Option(o.label, o.id)));
+      sel.value = optionFor(options, media.currentDeviceId(kind));
     }
     if (outputs) {
       const options = outputOptions(d.output);
-      if (chosenOutput && !options.some((o) => o.id === chosenOutput.id)) options.push(chosenOutput);
+      if (chosenOutput && !options.some((o) => o.id === optionFor(options, chosenOutput.id))) options.push(chosenOutput);
       const wanted = store.get('audioOutput', '');
       $('lobby-output-dev').replaceChildren(...options.map((o) => new Option(o.label, o.id)));
       // A saved choice that is not listed (unplugged) shows the default, which is what will play; it stays saved.
-      $('lobby-output-dev').value = options.some((o) => o.id === wanted) ? wanted : '';
+      const shown = optionFor(options, wanted);
+      $('lobby-output-dev').value = options.some((o) => o.id === shown) ? shown : '';
     }
   };
   const chooseOutput = (id) => store.set('audioOutput', id || null);
