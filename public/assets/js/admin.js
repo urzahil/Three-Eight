@@ -20,7 +20,7 @@ async function api(method, path, body) {
   return data;
 }
 
-let serviceAccount = '';
+let serviceAccount = ''; // email of the Google service account the server uses, '' if Drive is not set up
 let loggedIn = false;
 let refreshSeq = 0; // only the latest refresh() fills the table: an older answer may predate a change
 
@@ -33,7 +33,7 @@ async function busy(form, fn) {
   } finally {
     if (btn) btn.disabled = false;
   }
-} // email of the Google service account the server uses, '' if Drive is not set up
+}
 const driveNames = new Map(); // room name -> verified folder name (memory only)
 
 function driveLink(d) {
