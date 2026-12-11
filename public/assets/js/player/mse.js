@@ -280,6 +280,10 @@ export class Feeder {
         engine.fail(err);
         return;
       }
+      // A seek (reposition) while the append was in progress: this fragment belongs to the old position. Its end must
+      // not become the new generation's lastEnd, or bufferedAhead() would count the old fill as buffered ahead of the
+      // new playhead, and the feeder would wait for good with nothing there.
+      if (gen !== this.gen) continue;
       const last = samples[samples.length - 1];
       this.lastEnd = (last.pts + last.duration) / batch.timescale;
       // Evict old data behind the playhead.

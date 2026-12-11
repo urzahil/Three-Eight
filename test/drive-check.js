@@ -538,7 +538,13 @@ async function adminApi(base) {
       // A viewer freezes (stops answering friends, like a stuck tab): the others fall back for the pieces it was meant to
       // fetch (planning again without it, so one of them fetches each piece from the server) and keep playing.
       const before = bytes.total;
-      await vc.evaluate(() => { room.swarm._onFilm = () => {}; });
+      // Like a hung tab, it doesn't read the film itself either. (A viewer that only ignored its friends would go on
+      // reading: getting no piece from them, it soon fetches the whole jump's worth from our server itself, and whether
+      // that lands before the byte count below is down to timing: "still about one copy" then failed now and then.)
+      await vc.evaluate(() => {
+        room.swarm._onFilm = () => {};
+        room.swarm._request = () => new Promise(() => {});
+      });
       await seekAll(66); // the film between the part the viewers read from the start and the part they read after the jump: nobody has it
       t = await settle([va, vb], 68);
       const fb = await Promise.all([va, vb].map((p) => p.evaluate(() => room.swarm.stats.fallbacks + room.swarm.bad.size))); // a fallback, or the frozen friend marked as failing (its pieces were then relayed by the other)
