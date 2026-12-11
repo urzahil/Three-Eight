@@ -53,7 +53,7 @@ The browser suite requires ffmpeg and Playwright's Chromium. Each browser script
 |---|---|
 | `test/player-check.js` | Standalone player playback, remuxing/native playback, track selection, seeking and subtitles. |
 | `test/e2e.js` | End-to-end room/admin flow, joining, media, chat, movie sync, subtitles and late join. |
-| `test/pip-check.js` | Document PiP, native PiP fallback, compact PiP and room controls. |
+| `test/pip-check.js` | Document PiP (the movie, or the cameras), native PiP fallback, compact PiP and room controls. |
 | `test/drive-check.js` | Drive integration against fake Google, streaming, caching, subtitles, quota handling and reconnects. |
 | `test/share-check.js` | Peer movie sharing, synchronization, seeking, audio changes and sharing opt-out. |
 | `test/screen-check.js` | Screen sharing, a late joiner seeing the share, one sharer at a time, share/movie exclusion and stopping. |

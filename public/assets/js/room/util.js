@@ -2,7 +2,8 @@
 
 // While the movie is in a Document Picture-in-Picture window, its controls live in that document:
 // `$` looks there too. Set and cleared by room/pip.js.
-export const pipState = { window: null, document: null };
+// The Document PiP window, if open. kind: 'movie' (the movie box is in it) or 'cams' (the camera grid is), else null.
+export const pipState = { window: null, document: null, kind: null };
 export const $ = (id) => document.getElementById(id) || pipState.document?.getElementById(id);
 export const store = {
   get(k, d = null) {

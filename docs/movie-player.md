@@ -65,6 +65,8 @@ Picture-in-picture varies by browser:
 - **Safari (desktop/iOS):** system PiP. Three-Eight mirrors subtitles into a caption track (also in the iPhone's full-screen player), and play/pause and seeking in the system's own controls are synchronized.
 - **Firefox:** use Firefox's own video PiP control. Subtitle display there is best effort.
 
+**Cameras in a floating window (Chrome and Edge on computers):** the button next to the movie's picture-in-picture button moves everyone's cameras into a floating window, and the movie stays in the page. A browser tab has only one floating window, so the movie and the cameras take turns: while one floats, the other's button is disabled. Click the cameras' button again, **Bring them back**, or close the window to return them. Closing the movie does not close the cameras' window. `p` controls only the movie's picture-in-picture.
+
 Media keys and supported system PiP controls use the Media Session API and control the room.
 
 ### On phones and tablets

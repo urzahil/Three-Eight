@@ -2,7 +2,7 @@
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
 import { watchLevel } from '../media.js';
-import { $, store, toast, icon, setIcon, colorFor, initials, canSetVolume } from './util.js';
+import { $, store, toast, icon, setIcon, colorFor, initials, canSetVolume, pipState } from './util.js';
 
 const PEER_VOLUME_NAMES = 100; // people whose volume (just for you) is remembered, by name
 const LONG_PRESS_MS = 500; // a touch held this long on a tile shows its volume control
@@ -108,10 +108,11 @@ export class Tiles {
         this._renderPeople();
       }
     });
-    // A tap outside a volume control opened by a long press closes it.
-    document.addEventListener('pointerdown', (e) => {
+    // A tap outside a volume control opened by a long press closes it (also in the cameras' floating window).
+    this._onTileOutsideTap = (e) => {
       for (const t of this.tiles.values()) if (t.vol && !t.vol.contains(e.target)) t.el.classList.remove('vol-open');
-    }, { signal: this.life });
+    };
+    document.addEventListener('pointerdown', this._onTileOutsideTap, { signal: this.life });
     this._resizeObserver = new ResizeObserver(() => this._layout());
     this._resizeObserver.observe($('grid'));
     this._layout();
@@ -284,7 +285,8 @@ export class Tiles {
   _layout() {
     const grid = $('grid');
     const n = this.tiles.size;
-    if ($('main').classList.contains('watching')) {
+    // Beside the movie the cameras are a column (CSS); in their floating window they are laid out like a call.
+    if ($('main').classList.contains('watching') && pipState.kind !== 'cams') {
       grid.style.removeProperty('--cols');
       return;
     }

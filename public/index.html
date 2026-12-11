@@ -42,6 +42,7 @@
       <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></symbol>
       <symbol id="i-back" viewBox="0 0 24 24"><path d="M1 4v6h6"/><path d="M3.5 15a9 9 0 1 0 2.1-9.4L1 10"/></symbol>
       <symbol id="i-pip" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="11" width="8" height="6" rx="1" fill="currentColor"/></symbol>
+      <symbol id="i-pip-cams" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><circle cx="16" cy="11" r="2" fill="currentColor"/><path d="M12 17.5a4 4 0 0 1 8 0z" fill="currentColor"/></symbol>
       <symbol id="i-pip-exit" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M17 17l-6-6M11 11v4M11 11h4"/></symbol>
       <symbol id="i-screen" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></symbol>
       <symbol id="i-screen-off" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M9 7l6 6M15 7l-6 6"/></symbol>
@@ -163,6 +164,7 @@
                   <div id="m-subs-menu" class="menu" role="menu" aria-labelledby="m-subs" hidden></div>
                 </div>
                 <button id="m-pip" class="icon-btn" title="Picture-in-picture (p)" hidden aria-label="Picture-in-picture (p)"><svg><use href="#i-pip"/></svg></button>
+                <button id="m-pip-cams" class="icon-btn" title="Cameras in a floating window" hidden aria-label="Cameras in a floating window"><svg><use href="#i-pip-cams"/></svg></button>
                 <button id="m-full" class="icon-btn" title="Full screen (f)" aria-label="Full screen (f)"><svg><use href="#i-expand"/></svg></button>
               </div>
             </div>
@@ -253,7 +255,7 @@
     <form method="dialog" class="stack">
       <div class="dialog-head">
         <h2 id="settings-title" tabindex="-1" autofocus>Settings</h2>
-        <p class="about"><span id="app-version" title="Three-Eight version">v3.6.1</span> · <a href="https://github.com/urzahil/Three-Eight" target="_blank" rel="noopener noreferrer">GitHub</a></p>
+        <p class="about"><span id="app-version" title="Three-Eight version">v3.7.0</span> · <a href="https://github.com/urzahil/Three-Eight" target="_blank" rel="noopener noreferrer">GitHub</a></p>
       </div>
       <label>Your name <input id="set-name" maxlength="40"></label>
       <label>Interface style <select id="set-ui" data-theme-select></select></label>

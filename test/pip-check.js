@@ -1,5 +1,5 @@
 // Picture-in-picture test (Chromium): Document PiP keeps our subtitles and
-// controls and drives the room; without it, the native video PiP gets the
+// controls and drives the room; the cameras can have the floating window instead; without it, the native video PiP gets the
 // subtitles as a caption track; the compact style draws video + subtitles on a
 // canvas that plays in native PiP.
 // Usage: node test/pip-check.js   (server on BASE, default http://localhost:4567, ADMIN_PASSWORD=test-admin-password)
@@ -164,6 +164,110 @@ async function documentPip(browser) {
   await bob.context().close();
 }
 
+async function camsPip(browser) {
+  console.log('--- Cameras in a Document Picture-in-Picture window');
+  const { alice, bob } = await pair(browser, 'cams');
+  assert(await alice.evaluate(() => !document.getElementById('m-pip-cams').hidden), '#m-pip-cams should be visible');
+  await waitFor(alice, () => [...room.tiles.values()].every((t) => t.video.readyState >= 2));
+
+  await ctl(alice, '#m-pip-cams'); // real click: requestWindow needs a user gesture
+  await waitFor(alice, () => !!documentPictureInPicture.window?.document.getElementById('grid'));
+  await sleep(500);
+  const open = await alice.evaluate(() => {
+    const doc = documentPictureInPicture.window.document;
+    const grid = doc.getElementById('grid');
+    return {
+      inMain: !!document.getElementById('grid'),
+      tiles: grid.querySelectorAll('.tile').length,
+      videosPlaying: [...grid.querySelectorAll('video')].every((v) => !v.paused),
+      bodyClass: doc.body.className,
+      fixed: getComputedStyle(grid).position === 'fixed',
+      cols: grid.style.getPropertyValue('--cols'),
+      placeholder: !!document.getElementById('cams-placeholder'),
+      placeholderShown: getComputedStyle(document.getElementById('cams-placeholder')).display !== 'none',
+      movieInPage: document.getElementById('stage').contains(document.getElementById('movie-box')),
+      moviePipDisabled: document.getElementById('m-pip').disabled,
+      camsActive: document.getElementById('m-pip-cams').classList.contains('active'),
+      camsIcon: document.querySelector('#m-pip-cams use').getAttribute('href'),
+      title: doc.title,
+    };
+  });
+  console.log('cameras open:', open);
+  assert(!open.inMain && open.tiles === 2 && open.videosPlaying, 'both tiles moved into the window and keep playing');
+  assert.match(open.bodyClass, /pip-window/);
+  assert.match(open.bodyClass, /cams-pip/);
+  assert(open.fixed && open.cols, 'the grid fills the window and is laid out');
+  assert(open.placeholder && !open.placeholderShown, 'placeholder in the page, hidden beside the movie');
+  assert(open.movieInPage && open.moviePipDisabled, "the movie stays in the page and its PiP button is disabled");
+  assert(open.camsActive && open.camsIcon === '#i-pip-exit', 'cameras button shows the active state');
+  assert.strictEqual(open.title, 'Cameras');
+
+  // A tap elsewhere in the window closes a tile's volume control (opened by a long press on touch screens).
+  const volClosed = await alice.evaluate(() => {
+    const doc = documentPictureInPicture.window.document;
+    const tile = doc.querySelector('#grid .tile:not(.self)');
+    tile.classList.add('vol-open');
+    doc.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    return !tile.classList.contains('vol-open');
+  });
+  assert(volClosed, 'a tap outside closes the volume control in the floating window');
+
+  // The movie plays on in the page; neither its button nor "p" takes the window.
+  await ctl(alice, '#m-play');
+  await waitFor(bob, () => !document.getElementById('movie').paused);
+  await alice.evaluate(() => document.getElementById('m-pip').click());
+  await alice.mouse.move(300, 300);
+  await alice.keyboard.press('p');
+  await sleep(800);
+  assert(await alice.evaluate(() => !!documentPictureInPicture.window?.document.getElementById('grid') && !document.pictureInPictureElement), 'the cameras keep the window');
+
+  // Closing the movie keeps the cameras floating; the placeholder then fills the page.
+  await alice.evaluate(() => { room.player.unload(); room.sync.clearLocalFile(); room.sync.closeMovie(); }); // what Close movie does
+  await waitFor(alice, () => document.getElementById('stage').hidden);
+  await sleep(500);
+  const noMovie = await alice.evaluate(() => ({
+    pip: !!documentPictureInPicture.window?.document.getElementById('grid'),
+    placeholderShown: getComputedStyle(document.getElementById('cams-placeholder')).display !== 'none',
+  }));
+  assert(noMovie.pip && noMovie.placeholderShown, JSON.stringify(noMovie));
+
+  // "Bring them back" returns the grid; both buttons are enabled again.
+  await alice.click('#cams-placeholder button');
+  await waitFor(alice, () => !documentPictureInPicture.window && document.getElementById('main').contains(document.getElementById('grid')));
+  await sleep(500);
+  const back = await alice.evaluate(() => ({
+    placeholder: !!document.getElementById('cams-placeholder'),
+    floating: document.getElementById('room').classList.contains('cams-floating'),
+    videosPlaying: [...document.querySelectorAll('#grid video')].every((v) => !v.paused),
+    moviePipDisabled: document.getElementById('m-pip').disabled,
+    camsDisabled: document.getElementById('m-pip-cams').disabled,
+    camsIcon: document.querySelector('#m-pip-cams use').getAttribute('href'),
+  }));
+  console.log('cameras back:', back);
+  assert.deepStrictEqual(back, { placeholder: false, floating: false, videosPlaying: true, moviePipDisabled: false, camsDisabled: false, camsIcon: '#i-pip-cams' });
+  await alice.context().close();
+  await bob.context().close();
+
+  // The movie in its floating window: the cameras button (which went along with the controls) is disabled.
+  console.log('--- Cameras button while the movie floats');
+  const pair2 = await pair(browser, 'cams2');
+  await ctl(pair2.alice, '#m-pip');
+  await waitFor(pair2.alice, () => !!documentPictureInPicture.window?.document.getElementById('movie-box'));
+  const inMovie = await pair2.alice.evaluate(() => {
+    const b = documentPictureInPicture.window.document.getElementById('m-pip-cams');
+    return { disabled: b.disabled, moviePip: documentPictureInPicture.window.document.getElementById('m-pip').disabled };
+  });
+  assert(inMovie.disabled && !inMovie.moviePip, JSON.stringify(inMovie));
+  await pair2.alice.evaluate(() => documentPictureInPicture.window.document.getElementById('m-pip-cams').click());
+  await sleep(500);
+  assert(await pair2.alice.evaluate(() => !!documentPictureInPicture.window?.document.getElementById('movie-box')), 'the movie keeps the window');
+  await pair2.alice.evaluate(() => documentPictureInPicture.window.close());
+  await waitFor(pair2.alice, () => !documentPictureInPicture.window && !document.getElementById('m-pip-cams').disabled);
+  console.log('cameras PiP OK');
+  await pair2.alice.context().close();
+  await pair2.bob.context().close();
+}
+
 async function nativePip(browser) {
   console.log('--- Native video Picture-in-Picture + caption track');
   const { alice, bob } = await pair(browser, 'native', { aliceInit: () => { delete window.documentPictureInPicture; } });
@@ -320,6 +424,7 @@ async function compactPip(browser) {
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
   });
   await documentPip(browser);
+  await camsPip(browser);
   await nativePip(browser);
   await compactPip(browser);
   await browser.close();
