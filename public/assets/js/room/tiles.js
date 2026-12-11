@@ -108,10 +108,11 @@ export class Tiles {
         this._renderPeople();
       }
     });
-    // A tap outside a volume control opened by a long press closes it.
-    document.addEventListener('pointerdown', (e) => {
+    // A tap outside a volume control opened by a long press closes it (also in the cameras' floating window).
+    this._onTileOutsideTap = (e) => {
       for (const t of this.tiles.values()) if (t.vol && !t.vol.contains(e.target)) t.el.classList.remove('vol-open');
-    }, { signal: this.life });
+    };
+    document.addEventListener('pointerdown', this._onTileOutsideTap, { signal: this.life });
     this._resizeObserver = new ResizeObserver(() => this._layout());
     this._resizeObserver.observe($('grid'));
     this._layout();

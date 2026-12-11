@@ -202,6 +202,16 @@ async function camsPip(browser) {
   assert(open.camsActive && open.camsIcon === '#i-pip-exit', 'cameras button shows the active state');
   assert.strictEqual(open.title, 'Cameras');
 
+  // A tap elsewhere in the window closes a tile's volume control (opened by a long press on touch screens).
+  const volClosed = await alice.evaluate(() => {
+    const doc = documentPictureInPicture.window.document;
+    const tile = doc.querySelector('#grid .tile:not(.self)');
+    tile.classList.add('vol-open');
+    doc.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    return !tile.classList.contains('vol-open');
+  });
+  assert(volClosed, 'a tap outside closes the volume control in the floating window');
+
   // The movie plays on in the page; neither its button nor "p" takes the window.
   await ctl(alice, '#m-play');
   await waitFor(bob, () => !document.getElementById('movie').paused);

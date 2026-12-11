@@ -243,6 +243,7 @@ export class Pip {
     this._moveTiles(() => win.document.body.append(grid));
     $('room').classList.add('cams-floating');
     this._listenInPip(win);
+    win.document.addEventListener('pointerdown', this._onTileOutsideTap); // closes a tile's volume control
     win.addEventListener('resize', () => this._layout());
     win.addEventListener('pagehide', () => this._onCamsPipClosed(), { once: true });
     this._layout();
