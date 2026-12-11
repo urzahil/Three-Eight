@@ -1432,6 +1432,31 @@ test('a friend that stops reading: served pieces count until they leave the queu
   net.closeAll();
 });
 
+test('friends that stop reading hold only their own slots: the shared serving slots stay free for the others', async () => {
+  const net = new Net();
+  const data = makeData(12 * P);
+  const a = net.node('alice', { maxServing: 3, maxPerPeer: 2 });
+  for (const id of ['bob', 'dan', 'carol']) net.node(id);
+  net.connect('alice', 'bob', 'dan', 'carol');
+  a.swarm.openLocal(new Blob([data]));
+  await sleep(30);
+  a.mesh.stuck = new Set(['bob', 'dan']);
+  const film = a.swarm.film;
+  const kid = [...film.keyIds][0];
+  const want = (from, req, piece) => net.film(from, 'alice', encodeFrame({ type: T.WANT, req, key: kid, piece }));
+  want('bob', 1, 0);
+  want('bob', 2, 1);
+  want('dan', 3, 2);
+  want('dan', 4, 3);
+  await until(() => [...film.jobs.values()].filter((j) => j.queued).length === 4);
+  assert.equal(film.jobs.size, 4, 'four pieces wait in the queues of two friends that do not read');
+  want('carol', 5, 4);
+  await until(() => a.swarm.stats.served === P);
+  assert.equal(a.swarm.stats.served, P, 'carol is served although maxServing pieces wait for others');
+  assert.equal(a.mesh.out(T.DENY).length, 0);
+  net.closeAll();
+});
+
 test('a friend whose film backlog is too large gets busy, even with free job slots', async () => {
   const { net, a, want } = await stuckSetup();
   a.mesh.extraBacklog = a.swarm.maxBacklog; // e.g. what the channel itself still buffers

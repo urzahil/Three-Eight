@@ -1168,9 +1168,16 @@ export class Swarm extends EventTarget {
     if (f.piece >= film.nPieces) return; // not a piece of this film: garbage
     const id = `${peer.id}:${f.req}`;
     if (film.jobs.has(id)) return;
+    // maxServing bounds the pieces being fetched or read; a piece already in a friend's queue only waits for that
+    // friend to read it, so it counts against that friend alone (maxPerPeer, and the queue's own bound). Otherwise a
+    // few friends that stop reading would hold every slot, and every other friend would get "busy" too.
     let mine = 0;
-    for (const j of film.jobs.values()) if (j.peerId === peer.id) mine++;
-    if (mine >= this.maxPerPeer || film.jobs.size >= this.maxServing) return this._deny(peer.id, f, DENIED.BUSY);
+    let active = 0;
+    for (const j of film.jobs.values()) {
+      if (j.peerId === peer.id) mine++;
+      if (!j.queued) active++;
+    }
+    if (mine >= this.maxPerPeer || active >= this.maxServing) return this._deny(peer.id, f, DENIED.BUSY);
     // A friend that does not read what it asked for: its film bytes pile up here. No more for it until they drain.
     if ((this.mesh.filmBacklog?.(peer.id) || 0) >= this.maxBacklog) return this._deny(peer.id, f, DENIED.BUSY);
     const job = { id, peerId: peer.id, req: f.req, key: f.key, p: f.piece, cancelled: false, ctrl: new AbortController() };
@@ -1230,8 +1237,10 @@ export class Swarm extends EventTarget {
         return;
       }
     }
-    // The job lasts until its frames have left the queue: until then it counts against maxPerPeer and maxServing
-    // (so a friend that stops reading cannot make the queue grow), and CANCEL or setShare(false) still find it.
+    // The job lasts until its frames have left the queue: until then it counts against maxPerPeer (so a friend that
+    // stops reading cannot make the queue grow), and CANCEL or setShare(false) still find it. It no longer holds one
+    // of the maxServing slots, which are for pieces still being fetched or read.
+    job.queued = true;
     await this.mesh.whenFilmSent?.(job.peerId, tag);
     if (job.cancelled) return;
     this.stats.served += data.length;
