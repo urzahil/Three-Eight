@@ -887,14 +887,18 @@ export class Swarm extends EventTarget {
       const pieces = [];
       for (let p = first; p <= last; p++) pieces.push(this._piece(film, p, signal));
       const got = await Promise.all(pieces);
-      const out = new Uint8Array(end - start + 1);
-      for (let i = 0; i < got.length; i++) {
+      // Within one piece: a view of it, no copy (RemoteFile copies per block anyway). Otherwise put the pieces together.
+      const one = got.length === 1 && got[0].length >= end + 1 - first * P;
+      const out = one ? got[0].subarray(start - first * P, end + 1 - first * P) : new Uint8Array(end - start + 1);
+      for (let i = 0; i < got.length && !one; i++) {
         const pStart = (first + i) * P;
         const from = Math.max(start, pStart);
         const to = Math.min(end + 1, pStart + got[i].length);
         out.set(got[i].subarray(from - pStart, to - pStart), from - start);
       }
-      return new Response(out, { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${film.size}` } });
+      const res = new Response(out, { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${film.size}` } });
+      res.bytes = out; // RemoteFile takes them as they are, instead of copying them out of the Response
+      return res;
     } catch (err) {
       if (err instanceof ServerReply) return err.toResponse();
       throw err;
