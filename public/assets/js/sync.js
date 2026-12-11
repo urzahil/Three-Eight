@@ -151,6 +151,8 @@ export class MovieSync extends EventTarget {
       this.peerStatus.delete(id);
       // Asked but never answered (it left mid-transfer): when it comes back, it may be asked again.
       for (const asked of this.subAsked.values()) asked.delete(id);
+      // Files it sent before a state listing them: if none came, they never will.
+      for (const [sid, early] of [...this.subEarly]) if (early.from === id) this.subEarly.delete(sid);
       this._emit('status');
     }, on);
     for (const ev of ['waiting', 'playing', 'canplay', 'seeked']) player.addEventListener(ev, () => this._sendStatus(), on);
@@ -340,11 +342,11 @@ export class MovieSync extends EventTarget {
     this._emit('state');
   }
 
-  /** Characters of shared subtitle text we hold (shown or arrived early). */
-  _subChars() {
+  /** Characters of shared subtitle text we hold (shown, and unless `sharedOnly` also arrived early). */
+  _subChars(sharedOnly = false) {
     let n = 0;
     for (const e of this.subTexts.values()) n += e.text.length;
-    for (const e of this.subEarly.values()) n += e.text.length;
+    if (!sharedOnly) for (const e of this.subEarly.values()) n += e.text.length;
     return n;
   }
 
@@ -367,12 +369,13 @@ export class MovieSync extends EventTarget {
 
   /** Keep the external subtitles in step with the shared state: add early arrivals, drop files no longer shared. */
   _syncSubtitles() {
+    if (!this.state.movie) this.subEarly.clear(); // the movie closed: no state will list them any more
     const shared = new Set(this.state.subFiles.map((f) => f.id));
     for (const id of shared) {
       const early = this.subEarly.get(id);
       if (!early) continue;
       this.subEarly.delete(id);
-      if (!this.subTexts.has(id)) this._addSubText(early);
+      if (!this.subTexts.has(id)) this._addSubText({ id: early.id, name: early.name, text: early.text });
     }
     for (const id of [...this.subAsked.keys()]) if (!shared.has(id) || this.subTexts.has(id)) this.subAsked.delete(id);
     for (const id of [...this.subTexts.keys()]) {
@@ -382,12 +385,15 @@ export class MovieSync extends EventTarget {
     }
   }
 
+  /** Share a subtitle file. Returns false, sharing nothing, when peers would refuse it (over the total kept). */
   addSubtitleFile(entry) {
+    if (!this.subTexts.has(entry.id) && this._subChars(true) + entry.text.length > MAX_SUB_TOTAL) return false;
     this.subTexts.set(entry.id, entry);
     this.player.addExternalSubtitle(entry.id, entry.name, entry.text);
     this.mesh.broadcast({ type: 'sub-file', ...entry });
     const subFiles = this.state.subFiles.filter((s) => s.id !== entry.id).concat([{ id: entry.id, name: entry.name }]);
     this._commit({ subFiles, sub: entry.id });
+    return true;
   }
 
   // ---- applying the shared state to the local player ------------------------------
@@ -410,8 +416,13 @@ export class MovieSync extends EventTarget {
       this.expectMediaChange(1000);
       await p.setAudioTrack(s.audio);
       this.expectMediaChange(1000);
-      // The switch took a while: a newer _apply() runs for whatever changed meanwhile, and this one stops here.
-      if (token !== this._applySeq) return;
+      // The switch took a while: a newer _apply() ran for whatever changed meanwhile, and this one stops here. That
+      // one may have finished before the switch did, and a rebuilt player resumes the playback it found (playing,
+      // when a pause came meanwhile): apply the latest state once more, now that the player has settled.
+      if (token !== this._applySeq) {
+        if (!this._life.signal.aborted) this._apply(false);
+        return;
+      }
       s = this.state;
       if (!this.fileMatches || !p.loaded) return;
     }
@@ -588,6 +599,8 @@ export class MovieSync extends EventTarget {
       case 'sub-file': {
         if (typeof msg.id !== 'string' || !msg.id || msg.id.length > 100 || typeof msg.text !== 'string' || this.subTexts.has(msg.id)) return;
         if (msg.text.length > 5 * 1024 * 1024) return;
+        // Files no state lists yet are only kept in case one does: they make room for this one, oldest first.
+        while (this.subEarly.size && this._subChars() + msg.text.length > MAX_SUB_TOTAL) this.subEarly.delete(this.subEarly.keys().next().value);
         if (this._subChars() + msg.text.length > MAX_SUB_TOTAL) {
           if (!this._subFullWarned) console.warn('Shared subtitle files: over the total size kept, ignoring', msg.id);
           this._subFullWarned = true;
@@ -595,6 +608,7 @@ export class MovieSync extends EventTarget {
         }
         const entry = { id: msg.id, name: String(msg.name || 'Subtitles').slice(0, 120), text: msg.text };
         if (!this.state.subFiles.some((f) => f.id === entry.id)) {
+          entry.from = peer.id;
           // Not shared (yet): the state listing it usually follows right away. Keep a few, not every file a peer sends.
           this.subEarly.delete(entry.id);
           this.subEarly.set(entry.id, entry);

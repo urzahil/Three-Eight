@@ -4,7 +4,7 @@
 import { audioContext } from '../media.js';
 import { sameMovie } from '../sync.js';
 import { decodeSubtitleBytes, SUBTITLE_ENCODINGS } from '../player/subtitles.js';
-import { $, store, toast, setIcon, fmtTime, fmtSize, randomId, hashText, pipState, canSetVolume } from './util.js';
+import { $, store, toast, setIcon, setLabel, fmtTime, fmtSize, randomId, hashText, pipState, canSetVolume } from './util.js';
 
 // How long a click on the picture waits for a second click before it plays or pauses (see _initVideoClicks).
 const DOUBLE_CLICK_MS = 300;
@@ -214,7 +214,10 @@ export class Movie {
   async _shareSubtitle(name, bytes, message) {
     const { text, note } = decodeSubtitle(bytes);
     const id = 'x' + (await hashText(text));
-    this.sync.addSubtitleFile({ id, name, text });
+    if (!this.sync.addSubtitleFile({ id, name, text })) {
+      toast('Too many subtitle files are shared already: the others could not receive this one.', 'warn');
+      return;
+    }
     toast((message || `Subtitles “${name}” shared with everyone.`) + note, '', note ? 8000 : 0);
   }
 
@@ -343,6 +346,7 @@ export class Movie {
     // Prime playback inside this user gesture so later remote "play" commands
     // aren't blocked by autoplay rules (Safari).
     const v = this.player.video;
+    let handed = false; // the file was passed to the sync (setLocalFile, below): from then on fileMatches is about it
     if (v.paused) {
       const wasMuted = v.muted;
       v.muted = true;
@@ -350,8 +354,9 @@ export class Movie {
       v.play().then(() => {
         this.sync.expectMediaChange(1000);
         // Only the permission was wanted: until the sync has seeked to the room's position (setLocalFile, below,
-        // may still be waiting for a dialog), don't let the film run, and never audibly from 0:00.
-        if (this.sync.state.paused || !this.sync.fileMatches) v.pause();
+        // may still be waiting for a dialog), don't let the film run, and never audibly from 0:00. Before then,
+        // fileMatches still speaks of the copy this file replaces, so it cannot say whether this one may play.
+        if (!handed || this.sync.state.paused || !this.sync.fileMatches) v.pause();
         v.muted = wasMuted;
       }).catch(() => { v.muted = wasMuted; });
     }
@@ -379,6 +384,7 @@ export class Movie {
       }
       asRoom = choice === 'room';
     }
+    handed = true;
     this.sync.setLocalFile(info, asRoom);
     if (asRoom && file.drive?.folder) this._autoDriveSubtitle(file); // in the background: never holds up playback
     if (asRoom) {
@@ -512,7 +518,10 @@ export class Movie {
   _refreshVolume() {
     const v = this.player.video;
     if (v.volume > 0) this._lastVolume = v.volume; // what unmuting a slider at 0 goes back to
-    setIcon($('m-mute'), v.muted || v.volume === 0 ? 'volume-off' : 'volume');
+    const silent = v.muted || v.volume === 0;
+    setIcon($('m-mute'), silent ? 'volume-off' : 'volume');
+    // Named after what a press does, as the icon shows.
+    setLabel($('m-mute'), `${silent ? 'Unmute' : 'Mute'} the movie, only for you (volume: ↑ / ↓)`);
     $('m-volume').value = v.muted ? 0 : v.volume;
   }
 

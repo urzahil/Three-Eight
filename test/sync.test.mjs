@@ -519,6 +519,35 @@ test('shared subtitle files are bounded in total, not only one by one', (t) => {
   assert(sync._subChars() <= MAX_SUB_TOTAL);
 });
 
+test('subtitle files no state lists give way to shared ones, and go when their sender or the movie does', (t) => {
+  const { sync, player, peer } = subSync(t);
+  sync._onMessage(peer, { type: 'sync-state', state: good({ subFiles: [{ id: 'ok', name: 'ok.srt' }], sub: null }) });
+  const four = 'x'.repeat(4 * 1024 * 1024);
+  for (let i = 0; i < 4; i++) sync._onMessage(peer, { type: 'sub-file', id: 'u' + i, name: i + '.srt', text: four });
+  assert.equal(sync.subEarly.size, 4);
+  sync._onMessage(peer, { type: 'sub-file', id: 'ok', name: 'ok.srt', text: 'y'.repeat(1024) });
+  assert(player.subs.has('ok'), 'a listed file is not refused because unlisted ones filled the budget');
+  assert(sync._subChars() <= MAX_SUB_TOTAL);
+  // the sender leaves: what it sent early goes with it
+  sync.mesh.dispatchEvent(new CustomEvent('peer-removed', { detail: { peer } }));
+  assert.equal(sync.subEarly.size, 0);
+  // the movie closes: early files are dropped too
+  sync._onMessage(peer, { type: 'sub-file', id: 'u9', name: '9.srt', text: 'z' });
+  assert.equal(sync.subEarly.size, 1);
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 4, movie: null, subFiles: [], sub: null }) });
+  assert.equal(sync.subEarly.size, 0);
+});
+
+test('sharing a subtitle file that peers would refuse (over the total) shares nothing', (t) => {
+  const { sync, player } = subSync(t);
+  const big = 'x'.repeat(5 * 1024 * 1024);
+  let n = 0;
+  while (sync.addSubtitleFile({ id: 's' + n, name: n + '.srt', text: big })) n++;
+  assert.equal(n, Math.floor(MAX_SUB_TOTAL / big.length));
+  assert.equal(player.subs.has('s' + n), false);
+  assert.equal(sync.state.subFiles.length, n);
+});
+
 /** A loaded, matching player whose audio switch waits until `finish()` is called. */
 function slowAudioSync(t) {
   const r = loadedSync(t);
@@ -540,6 +569,28 @@ test('an _apply() that waited for an audio switch stops when the state changed m
   finish();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(plays, 0, 'the room paused meanwhile: the older apply must not start playback');
+});
+
+test('a pause that comes while an audio switch rebuilds the player is applied once the switch is done', async (t) => {
+  const { sync, player, peer } = slowAudioSync(t);
+  const pending = [];
+  // As the real player: the index changes at once, and a rebuild resumes the playback it found.
+  player.setAudioTrack = (i) => {
+    const wasPaused = player.paused;
+    player.audioIndex = i;
+    return new Promise((resolve) => pending.push(() => { if (!wasPaused) player.paused = false; resolve(); }));
+  };
+  player.paused = false;
+  player.time = 12.5;
+  player.play = async () => { player.paused = false; };
+  player.pause = () => { player.paused = true; };
+  player.seek = () => {};
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 4, audio: 0, paused: false, at: 1000 }) });
+  sync._onMessage(peer, { type: 'sync-state', state: good({ seq: 5, audio: 0, paused: true, pos: 12.5 }) });
+  assert.equal(player.paused, true);
+  for (const f of pending.splice(0)) f();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(player.paused, true, 'the room is paused: the finished switch must not leave the film playing');
 });
 
 test('_tick does not start an _apply() while one still waits for the player', async (t) => {
