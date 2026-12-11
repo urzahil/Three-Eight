@@ -67,6 +67,17 @@ Picture-in-picture varies by browser:
 
 Media keys and supported system PiP controls use the Media Session API and control the room.
 
+### On phones and tablets
+
+On a touch-only device, leaving the browser while in a room can put the room in picture-in-picture by itself: the movie (with subtitles) when you have one loaded, otherwise the camera of the person speaking. It stays on the last speaker during silence, ignores short sounds, and shows the person's initials when their camera is off; your own camera is never shown. If a movie is loaded or closed while it floats, the window switches without closing. The PiP button closes it. Computers are unchanged.
+
+This depends on the browser:
+- **Chrome (Android):** uses Chrome's automatic picture-in-picture (the Media Session `enterpictureinpicture` action). Chrome decides when to offer it, and it can be turned off in the site's settings.
+- **Safari (iPhone, iPad):** the movie, or the speaker's camera, is marked with `autopictureinpicture`; whether Safari floats it on its own depends on the iOS version. A movie in the iPhone's full-screen player floats when you leave, as before.
+- **Firefox (Android):** not available.
+
+Phones usually stop your camera while the browser is in the background, so the others may see it freeze until you come back.
+
 ## Keyboard shortcuts
 
 | Key | Action |

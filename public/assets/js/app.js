@@ -13,6 +13,7 @@ import { Movie } from './room/movie.js';
 import { MovieMenus } from './room/menus.js';
 import { DriveBrowser } from './room/drive-browser.js';
 import { Pip } from './room/pip.js';
+import { MobilePip } from './room/mobilepip.js';
 import { Settings } from './room/settings.js';
 import { Keyboard } from './room/keyboard.js';
 import { Screen } from './room/screen.js';
@@ -431,6 +432,7 @@ class Room {
       /* ignore */
     }
     this.closePip();
+    this._stopMobilePip();
     if (keepDriveSession) {
       if (this.drive) this.drive.ended = true; // never set it again from here
     } else this.drive?.endSession(); // clear the Drive cookie: it would outlive the page
@@ -448,4 +450,4 @@ class Room {
 
 // The Room is the glue: it owns the state and wires the parts together. Each part (room/*.js) is a class
 // whose methods are installed on the Room, so they keep using `this.sync`, `this._renderStage()` etc.
-for (const part of [Tiles, Toolbar, Chat, Movie, MovieMenus, DriveBrowser, Pip, Settings, Keyboard, Screen]) mixin(Room, part);
+for (const part of [Tiles, Toolbar, Chat, Movie, MovieMenus, DriveBrowser, Pip, MobilePip, Settings, Keyboard, Screen]) mixin(Room, part);

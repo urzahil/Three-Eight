@@ -35,10 +35,15 @@ export function plainText(text) {
 }
 
 export class CompactPip extends EventTarget {
-  constructor(player, { subScale = 1 } = {}) {
+  /**
+   * `scene(ctx, width, height)`: optional. Called for each frame before the movie is drawn; when it returns true it
+   * drew the frame itself and the movie is skipped (the automatic phone PiP shows a camera when no movie is loaded).
+   */
+  constructor(player, { subScale = 1, scene = null } = {}) {
     super();
     this.player = player;
     this.subScale = subScale;
+    this.scene = scene;
     this.active = false;
     this.lastText = '';
     this.canvas = null;
@@ -139,6 +144,10 @@ export class CompactPip extends EventTarget {
     const cw = canvas.width, ch = canvas.height;
     ctx.fillStyle = this._colors.bg;
     ctx.fillRect(0, 0, cw, ch);
+    if (this.scene?.(ctx, cw, ch)) {
+      this.lastText = '';
+      return;
+    }
     const vw = video.videoWidth, vh = video.videoHeight;
     if (vw && vh && video.readyState >= 2) {
       const scale = Math.min(cw / vw, ch / vh);

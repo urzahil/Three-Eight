@@ -1,0 +1,193 @@
+// Automatic picture-in-picture on phones and tablets: leaving the browser while in a room floats the movie when one
+// is loaded, otherwise the camera of the person speaking. Computers keep the PiP button only (room/pip.js).
+// Methods of the Room (installed on its prototype by app.js); `this` is the Room.
+//
+// Chrome asks the page through the Media Session 'enterpictureinpicture' action when the user leaves the tab; the
+// picture is then a canvas (see player/compactpip.js) that switches between the movie and the speaker without
+// closing. Safari has no such action: there the `autopictureinpicture` attribute marks the element that may float
+// (the movie, or the speaker's own tile).
+
+import { CompactPip } from '../player/compactpip.js';
+import { store, initials, colorFor } from './util.js';
+
+const TICK_MS = 250;
+const HOLD_MS = 1500; // the speaker shown stays this long after they stop, before someone else who talks takes over
+const MIN_TALK_MS = 300; // someone must talk this long to be shown: a cough does not switch the picture
+const FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+
+/** A touch-only device whose browser has the video PiP but not the floating window (Document PiP) of computers. */
+export function wantsMobilePip(win = window) {
+  const doc = win.document;
+  return !!doc.pictureInPictureEnabled
+    && !('documentPictureInPicture' in win)
+    && win.matchMedia('(pointer: coarse)').matches
+    && !win.matchMedia('(any-pointer: fine)').matches;
+}
+
+/**
+ * Who to show, from who is talking now. `state` is kept between calls: { id, lastSpoke: Map, talkStart: Map }.
+ * `people`: the other participants in tile order, each { id, speaking, video }. Returns the id to show, or null.
+ */
+export function pickSpeaker(state, people, now) {
+  const ids = new Set(people.map((p) => p.id));
+  for (const id of [...state.talkStart.keys()]) if (!ids.has(id)) state.talkStart.delete(id);
+  for (const id of [...state.lastSpoke.keys()]) if (!ids.has(id)) state.lastSpoke.delete(id);
+  for (const p of people) {
+    if (p.speaking) {
+      state.lastSpoke.set(p.id, now);
+      if (!state.talkStart.has(p.id)) state.talkStart.set(p.id, now);
+    } else state.talkStart.delete(p.id);
+  }
+  if (state.id && !ids.has(state.id)) state.id = null;
+  const holding = state.lastSpoke.has(state.id) && now - state.lastSpoke.get(state.id) < HOLD_MS;
+  if (!holding) {
+    let best = null;
+    for (const p of people) {
+      if (p.id === state.id) continue;
+      const since = state.talkStart.get(p.id);
+      if (since !== undefined && now - since >= MIN_TALK_MS && (!best || since < state.talkStart.get(best))) best = p.id;
+    }
+    if (best) state.id = best;
+  }
+  // Nobody has talked yet: someone with their camera on, else anyone.
+  if (!state.id) state.id = (people.find((p) => p.video) || people[0])?.id || null;
+  return state.id;
+}
+
+export class MobilePip {
+  _initMobilePip() {
+    this.mobilePip = wantsMobilePip();
+    if (!this.mobilePip) return;
+    this.roomPip = null;
+    this._speakerState = { id: null, lastSpoke: new Map(), talkStart: new Map() };
+    this._autoPipEl = null;
+    this._speakerTimer = setInterval(() => this._tickMobilePip(), TICK_MS);
+    try {
+      navigator.mediaSession?.setActionHandler('enterpictureinpicture', () => this._openRoomPip());
+    } catch {
+      /* this browser does not offer automatic PiP */
+    }
+  }
+
+  /** The people other than us, in tile order, for pickSpeaker. */
+  _pipPeople() {
+    const out = [];
+    for (const [id, t] of this.tiles) {
+      if (id === this.id) continue;
+      out.push({ id, speaking: t.el.classList.contains('speaking'), video: !!this.profileOf(id).video });
+    }
+    return out;
+  }
+
+  _tickMobilePip() {
+    if (this.left) return;
+    pickSpeaker(this._speakerState, this._pipPeople(), performance.now());
+    // Safari: only one element may float on its own when the user leaves.
+    const el = this.player.loaded ? this.player.video : this.tiles.get(this._speakerState.id)?.video || null;
+    if (el !== this._autoPipEl) {
+      this._autoPipEl?.removeAttribute('autopictureinpicture');
+      el?.setAttribute('autopictureinpicture', '');
+      this._autoPipEl = el;
+    }
+  }
+
+  /** Called by the browser (Media Session) when the user leaves the tab, which allows opening PiP from here. */
+  async _openRoomPip() {
+    if (this.left || this.roomPip || this.compactPip || document.pictureInPictureElement) return;
+    this._tickMobilePip();
+    const pip = new CompactPip(this.player, {
+      subScale: store.get('subScale', 1),
+      scene: (ctx, w, h) => !this.player.loaded && this._drawSpeaker(ctx, w, h),
+    });
+    this.roomPip = pip;
+    pip.addEventListener('close', () => {
+      if (this.roomPip === pip) this.roomPip = null;
+      this._refreshPip();
+    });
+    // The PiP play/pause button: the room's movie when there is one; with a camera, keep the picture going.
+    pip.addEventListener('userpause', () => {
+      if (this.player.loaded && !this.sync.state.paused) this._userAction(() => this.sync.pause());
+      pip.resume();
+    });
+    pip.addEventListener('userplay', () => {
+      if (this.player.loaded && this.sync.state.paused) this._userAction(() => this.sync.play());
+    });
+    try {
+      await pip.open();
+    } catch (err) {
+      console.warn('Could not open picture-in-picture', err);
+      pip.close();
+      return;
+    }
+    this._refreshPip();
+  }
+
+  _closeRoomPip() {
+    this.roomPip?.close();
+  }
+
+  /** Leaving the room: no more automatic PiP. */
+  _stopMobilePip() {
+    if (!this.mobilePip) return;
+    clearInterval(this._speakerTimer);
+    this._closeRoomPip();
+    this._autoPipEl?.removeAttribute('autopictureinpicture');
+    this._autoPipEl = null;
+    try {
+      navigator.mediaSession?.setActionHandler('enterpictureinpicture', null);
+    } catch {
+      /* not supported */
+    }
+  }
+
+  /** One frame of the speaker's camera (or their initials) with their name. Always draws: returns true. */
+  _drawSpeaker(ctx, w, h) {
+    const id = this._speakerState.id;
+    const root = getComputedStyle(document.documentElement);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (!id) {
+      ctx.fillStyle = '#fff';
+      ctx.font = `600 ${Math.round(h * 0.06)}px ${FONT}`;
+      ctx.fillText('No one else is here yet', w / 2, h / 2);
+      return true;
+    }
+    const p = this.profileOf(id);
+    const v = this.tiles.get(id)?.video;
+    if (p.video && v && v.videoWidth && v.videoHeight && v.readyState >= 2) {
+      const scale = Math.min(w / v.videoWidth, h / v.videoHeight);
+      const dw = v.videoWidth * scale, dh = v.videoHeight * scale;
+      try {
+        ctx.drawImage(v, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      } catch {
+        /* frame not available */
+      }
+    } else {
+      const r = Math.round(h * 0.2);
+      ctx.fillStyle = this._avatarColor(id, root);
+      ctx.beginPath();
+      ctx.arc(w / 2, h / 2, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = `600 ${Math.round(r * 0.8)}px ${FONT}`;
+      ctx.fillText(initials(p.name), w / 2, h / 2);
+    }
+    // Name in the bottom-left corner, on a dark band so it reads over any picture.
+    const fs = Math.round(h * 0.055);
+    ctx.font = `600 ${fs}px ${FONT}`;
+    const pad = Math.round(fs * 0.5);
+    const tw = ctx.measureText(p.name).width;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(pad, h - pad - fs * 1.6, tw + pad * 2, fs * 1.6);
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left';
+    ctx.fillText(p.name, pad * 2, h - pad - fs * 0.8);
+    return true;
+  }
+
+  /** The tile's avatar colour, read from the CSS palette (a canvas cannot use var()). */
+  _avatarColor(id, root) {
+    const name = /var\((--[\w-]+)\)/.exec(colorFor(id))?.[1];
+    return (name && root.getPropertyValue(name).trim()) || '#555';
+  }
+}

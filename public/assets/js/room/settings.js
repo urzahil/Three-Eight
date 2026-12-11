@@ -61,6 +61,7 @@ export class Settings {
       $('subs-layer').style.setProperty('--sub-scale', e.target.value);
       store.set('subScale', Number(e.target.value));
       this.compactPip?.setSubScale(e.target.value);
+      this.roomPip?.setSubScale(e.target.value);
     };
     $('set-seekstep').onchange = (e) => {
       this.seekStep = Number(e.target.value);
