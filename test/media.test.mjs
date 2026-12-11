@@ -483,3 +483,53 @@ test('AudioOutput: changes run one after another (the last choice wins)', async 
   assert.equal(await o.choose('b'), true);
   assert.equal(el.sinkId, 'b');
 });
+
+test('a camera that could not be opened at start is shown off, so one press turns it on', async () => {
+  const { calls } = fakeDevices({ broken: { cam: 'NotReadableError' } });
+  const m = new LocalMedia({ mic: true, cam: true, videoDevice: 'cam' });
+  await m.init();
+  assert.ok(m.audioTrack, 'the microphone still opened');
+  assert.equal(m.videoTrack, null);
+  assert.equal(m.camOn, false);
+  const before = calls.length;
+  assert.equal(await m.setDevice('video', 'other'), true, 'choosing a camera while it is off only remembers it');
+  assert.equal(calls.length, before, 'and opens nothing');
+});
+
+test('choosing a microphone while muted without a track opens nothing', async () => {
+  const { calls } = fakeDevices();
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  assert.equal(await m.setDevice('audio', 'headset'), true);
+  assert.equal(calls.length, 0, 'no permission prompt, no recording indicator');
+  assert.equal(m.audioTrack, null);
+  await m.setMic(true);
+  assert.equal(m.audioTrack.deviceId, 'headset', 'the choice is used once the microphone is turned on');
+});
+
+test('camera on then quickly off: no failure reported, and the camera ends off', async () => {
+  let open;
+  const gate = new Promise((r) => (open = r));
+  const { made } = fakeDevices({ gate });
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  const on = m.setCam(true);
+  const off = m.setCam(false);
+  open();
+  assert.deepEqual(await Promise.all([on, off]), [true, true]);
+  assert.equal(m.camOn, false);
+  assert.equal(m.videoTrack, null);
+  assert.ok(made.every((t) => t.stopped), 'the late track was stopped');
+});
+
+test('microphone on then quickly off while it is blocked: only the last call counts', async () => {
+  let open;
+  const gate = new Promise((r) => (open = r));
+  fakeDevices({ gate, fail: true });
+  const m = new LocalMedia({ mic: false, cam: false });
+  await m.init();
+  const on = m.setMic(true);
+  const off = m.setMic(false);
+  open();
+  assert.deepEqual(await Promise.all([on, off]), [true, true]);
+});

@@ -87,6 +87,8 @@ export class LocalMedia extends EventTarget {
       return;
     }
     if (this.audioTrack) this.audioTrack.enabled = this.micOn;
+    // No camera came (blocked, missing, busy): show it as off, as setCam() does, so one press turns it on.
+    if (!this.videoTrack) this.camOn = false;
     this._watchEnded();
     this._emit('audio');
     this._emit('video');
@@ -171,19 +173,33 @@ export class LocalMedia extends EventTarget {
     return this.setMic(!this.micActive);
   }
 
+  /**
+   * Resolves to false if the microphone could not be turned on. A call overtaken by a newer one while it waited
+   * for the device resolves to true: the newer call decides, and reports its own failure.
+   */
   async setMic(on) {
+    const seq = (this._micSeq = (this._micSeq || 0) + 1);
     this.micOn = on;
     if (on && !this.audioTrack) await this._acquire('audio');
     if (this.audioTrack) this.audioTrack.enabled = this.micOn;
     this._watchEnded();
     this._emit('audio');
+    if (seq !== this._micSeq) return true;
     return !!this.audioTrack || !on;
   }
 
+  /** Like setMic(): false if the camera could not be turned on, true for a call a newer one overtook. */
   async setCam(on) {
+    const seq = (this._camSeq = (this._camSeq || 0) + 1);
     this.camOn = on;
     if (on) {
       if (!this.videoTrack) await this._acquire('video');
+      if (seq !== this._camSeq) {
+        // Turned off (or on again) meanwhile: _adopt() kept or dropped the track by the current camOn.
+        this._watchEnded();
+        this._emit('video');
+        return true;
+      }
       if (!this.videoTrack) this.camOn = false;
     } else if (this.videoTrack) {
       this.videoTrack.stop(); // turn the camera light off
@@ -212,7 +228,9 @@ export class LocalMedia extends EventTarget {
     const previousId = this.currentDeviceId(kind);
     this.deviceIds[kind] = deviceId;
     let ok = true;
-    if (!this.stopped && (kind === 'audio' || this.camOn)) {
+    // A device that is off is only remembered for later: a muted microphone without a track is not opened (no
+    // permission prompt, no recording indicator), nor a camera that is off.
+    if (!this.stopped && (kind === 'audio' ? this.micOn || !!old : this.camOn)) {
       // Stop the current device before opening the new one: phones (and some drivers) can't run two cameras at
       // once, so opening the new one first fails (NotReadableError on Android) or ends the current one (iOS).
       // Until the new track is in, the stopped one stays in place (no "camera off" flicker for anyone).
