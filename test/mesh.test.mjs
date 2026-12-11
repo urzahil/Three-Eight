@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './browser-globals.mjs';
-import { Reassembler, ChunkSender, MAX_QUEUED, routeVideo, screenBudget, Mesh, MAX_OFFERS_PER_PEER, OFFER_WINDOW_MS, usableIceServers } from '../public/assets/js/mesh.js';
+import { Reassembler, ChunkSender, FilmQueue, MAX_FILM_QUEUED, MAX_QUEUED, routeVideo, screenBudget, Mesh, MAX_OFFERS_PER_PEER, OFFER_WINDOW_MS, usableIceServers } from '../public/assets/js/mesh.js';
 
 const CHUNK = 12 * 1024;
 const chunk = (mid, i, n, d = 'x') => ({ type: '_chunk', mid, i, n, d });
@@ -445,4 +445,96 @@ test('usableIceServers: a server the browser refuses is left out, instead of eve
     globalThis.RTCPeerConnection = realPc;
     console.warn = realWarn;
   }
+});
+
+// ---- film channel queue -------------------------------------------------------------------------------------------
+
+function filmChannel() {
+  const ch = {
+    readyState: 'open',
+    bufferedAmount: 0,
+    sent: [],
+    send(buf) {
+      if (ch.fail) throw new Error('send failed');
+      ch.sent.push(buf);
+      ch.bufferedAmount += buf.byteLength;
+    },
+  };
+  return ch;
+}
+const bytes = (n) => new Uint8Array(n);
+const FILM_HIGH = 1024 * 1024;
+
+test('film queue: messages wait while the channel is full, and whenSent(tag) resolves once the last left', async () => {
+  const ch = filmChannel();
+  const q = new FilmQueue(ch);
+  ch.bufferedAmount = FILM_HIGH + 1;
+  for (let i = 0; i < 4; i++) assert.equal(q.send(bytes(1000), 'j1'), true);
+  q.send(bytes(500), 'j2');
+  assert.equal(ch.sent.length, 0);
+  assert.equal(q.backlog, 4500 + FILM_HIGH + 1);
+  let done1 = false;
+  let done2 = false;
+  q.whenSent('j1').then(() => { done1 = true; });
+  q.whenSent('j2').then(() => { done2 = true; });
+  await Promise.resolve();
+  assert.equal(done1, false);
+  ch.bufferedAmount = 0;
+  q.pump();
+  await Promise.resolve();
+  assert.equal(ch.sent.length, 5);
+  assert.equal(q.queued, 0);
+  assert.equal(done1 && done2, true);
+  await q.whenSent('j3'); // nothing with that tag: at once
+});
+
+test('film queue: a peer that stops reading cannot make it grow past its limit', () => {
+  const ch = filmChannel();
+  const q = new FilmQueue(ch, 10_000);
+  ch.bufferedAmount = FILM_HIGH + 1;
+  let ok = 0;
+  for (let i = 0; i < 100; i++) if (q.send(bytes(1000), `j${i}`)) ok++;
+  assert.equal(ok, 10);
+  assert.equal(q.queued, 10_000);
+  assert.equal(q.send(bytes(10), 'x', { urgent: true }), true, 'urgent control frames still go out');
+  assert.equal(ch.sent.length, 1);
+  assert.equal(MAX_FILM_QUEUED, 16 * 1024 * 1024);
+});
+
+test('film queue: drop() takes back a tag (or what a function matches) and wakes its waiters', async () => {
+  const ch = filmChannel();
+  const q = new FilmQueue(ch);
+  ch.bufferedAmount = FILM_HIGH + 1;
+  q.send(bytes(100), 'j1');
+  q.send(bytes(100), 'j2');
+  q.send(bytes(100), 'j1');
+  q.send(bytes(100), 'k3');
+  let woke = false;
+  q.whenSent('j1').then(() => { woke = true; });
+  assert.deepEqual([...q.drop('j1')], ['j1']);
+  await Promise.resolve();
+  assert.equal(woke, true);
+  assert.equal(q.queued, 200);
+  assert.deepEqual([...q.drop((t) => t.startsWith('j'))], ['j2']);
+  assert.equal(q.queue.length, 1);
+  assert.equal(q.queued, 100);
+  assert.equal(q.drop('nothing').size, 0);
+});
+
+test('film queue: clear() and a failing send empty it and wake every waiter; a closed channel takes nothing', async () => {
+  const ch = filmChannel();
+  const q = new FilmQueue(ch);
+  ch.bufferedAmount = FILM_HIGH + 1;
+  q.send(bytes(100), 'a');
+  q.send(bytes(100), 'b');
+  const waits = [q.whenSent('a'), q.whenSent('b')];
+  ch.fail = true;
+  ch.bufferedAmount = 0;
+  q.pump();
+  await Promise.all(waits);
+  assert.equal(q.queue.length, 0);
+  assert.equal(q.queued, 0);
+  ch.readyState = 'closed';
+  assert.equal(q.send(bytes(1), 'c'), false);
+  assert.equal(q.backlog, 0);
 });

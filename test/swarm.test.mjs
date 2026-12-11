@@ -44,6 +44,10 @@ class FakeMesh extends EventTarget {
     this.peers = new Map();
     this.framesOut = []; // decoded frames this node sent: { to, f }
     this.dropped = [];
+    this.stuck = null; // Set of ids that do not read their film channel
+    this.held = []; // frames queued for them: { to, buf, tag }
+    this.waiters = [];
+    this.failSends = 0;
   }
 
   send(id, msg) {
@@ -54,16 +58,57 @@ class FakeMesh extends EventTarget {
     for (const id of this.peers.keys()) this.send(id, msg);
   }
 
-  sendFilm(id, buf, tag) {
+  sendFilm(id, buf, tag, opts) {
     const p = this.peers.get(id);
     if (!p || !p.filmOpen) return false;
+    if (this.failSends && !opts?.urgent && --this.failSends === 0) return false; // the n-th queued frame does not fit
     this.framesOut.push({ to: id, f: decodeFrame(buf), tag });
+    if (this.stuck?.has(id) && !opts?.urgent) {
+      // A friend that does not read: the frame waits in our queue (as in mesh.js FilmQueue).
+      this.held.push({ to: id, buf, tag });
+      return true;
+    }
     this.net.film(this.selfId, id, buf);
     return true;
   }
 
   dropFilm(id, tag) {
     this.dropped.push([id, tag]);
+    const gone = new Set();
+    this.held = this.held.filter((m) => {
+      if (m.to !== id || m.tag !== tag) return true;
+      gone.add(tag);
+      return false;
+    });
+    this._wake();
+    return gone;
+  }
+
+  // Only with `stuck` set: the frames to a friend in it wait in `held` until release().
+  whenFilmSent(id, tag) {
+    if (!this.held.some((m) => m.to === id && m.tag === tag)) return Promise.resolve();
+    return new Promise((resolve) => this.waiters.push({ id, tag, resolve }));
+  }
+
+  filmBacklog(id) {
+    return this.held.filter((m) => m.to === id).reduce((n, m) => n + m.buf.byteLength, 0) + (this.extraBacklog || 0);
+  }
+
+  /** The stuck friend reads again: what waited is delivered. */
+  release(id) {
+    this.stuck.delete(id);
+    const go = this.held.filter((m) => m.to === id);
+    this.held = this.held.filter((m) => m.to !== id);
+    for (const m of go) this.net.film(this.selfId, id, m.buf);
+    this._wake();
+  }
+
+  _wake() {
+    this.waiters = this.waiters.filter((w) => {
+      if (this.held.some((m) => m.to === w.id && m.tag === w.tag)) return true;
+      w.resolve();
+      return false;
+    });
   }
 
   out(type) {
@@ -1346,4 +1391,184 @@ test('turning sharing off stops serving my file at once, including pieces alread
   assert.equal(deny[0].f.flags, DENIED.UNAVAILABLE);
   assert.equal(deny[0].f.req, 7);
   net.closeAll();
+});
+
+// ---- a friend that does not read, cancels, or is always busy ------------------------------------------------------
+
+/** alice shares a local file; bob is connected and does not read his film channel. */
+async function stuckSetup(opts = {}) {
+  const net = new Net();
+  const data = makeData(12 * P);
+  const a = net.node('alice', opts);
+  net.node('bob');
+  net.connect('alice', 'bob');
+  a.swarm.openLocal(new Blob([data]));
+  await sleep(30);
+  a.mesh.stuck = new Set(['bob']);
+  const film = a.swarm.film;
+  const kid = [...film.keyIds][0];
+  const want = (req, piece) => net.film('bob', 'alice', encodeFrame({ type: T.WANT, req, key: kid, piece }));
+  const cancel = (req, piece) => net.film('bob', 'alice', encodeFrame({ type: T.CANCEL, req, key: kid, piece }));
+  return { net, a, film, want, cancel, data };
+}
+
+test('a friend that stops reading: served pieces count until they leave the queue, so the queue stays bounded', async () => {
+  const { net, a, film, want } = await stuckSetup();
+  for (let req = 1; req <= 10; req++) want(req, req - 1);
+  await until(() => a.mesh.out(T.DENY).length >= 7);
+  assert.equal(film.jobs.size, a.swarm.maxPerPeer, 'the queued pieces are still jobs');
+  const perPiece = P + Math.ceil(P / MAX_PAYLOAD) * HEADER; // a piece and its frame headers
+  assert.equal(a.mesh.filmBacklog('bob'), a.swarm.maxPerPeer * perPiece, 'at most maxPerPeer pieces wait for bob');
+  assert.deepEqual([...new Set(a.mesh.out(T.DENY).map((x) => x.f.flags))], [DENIED.BUSY]);
+  assert.equal(a.swarm.stats.served, 0, 'nothing was delivered yet');
+  // bob reads again: the jobs end, and new wants are served
+  a.mesh.release('bob');
+  await until(() => film.jobs.size === 0);
+  assert.equal(film.jobs.size, 0);
+  assert.equal(a.swarm.stats.served, a.swarm.maxPerPeer * P);
+  want(20, 5);
+  await until(() => a.swarm.stats.served === (a.swarm.maxPerPeer + 1) * P);
+  assert.equal(a.swarm.stats.served, (a.swarm.maxPerPeer + 1) * P);
+  net.closeAll();
+});
+
+test('a friend whose film backlog is too large gets busy, even with free job slots', async () => {
+  const { net, a, want } = await stuckSetup();
+  a.mesh.extraBacklog = a.swarm.maxBacklog; // e.g. what the channel itself still buffers
+  want(1, 0);
+  await until(() => a.mesh.out(T.DENY).length === 1);
+  assert.equal(a.mesh.out(T.DENY)[0].f.flags, DENIED.BUSY);
+  assert.equal(a.mesh.out(T.DATA).length, 0);
+  net.closeAll();
+});
+
+test('CANCEL of a piece already queued takes its frames back; a CANCEL without a job still drops its frames', async () => {
+  const { net, a, film, want, cancel } = await stuckSetup();
+  want(1, 0);
+  await until(() => film.jobs.size === 1 && a.mesh.held.length > 0);
+  assert(a.mesh.held.length > 0, 'piece 0 is queued');
+  cancel(1, 0);
+  await until(() => film.jobs.size === 0);
+  assert.equal(film.jobs.size, 0);
+  assert.equal(a.mesh.held.length, 0, 'its frames were taken back');
+  cancel(9, 3); // no such job (it ended): whatever is queued under its tag goes anyway
+  await until(() => a.mesh.dropped.some(([, t]) => t === 'j9'));
+  assert.deepEqual(a.mesh.dropped.at(-1), ['bob', 'j9']);
+  net.closeAll();
+});
+
+test('turning sharing off takes back the pieces already queued for friends, and tells them', async () => {
+  const { net, a, film, want } = await stuckSetup();
+  want(1, 0);
+  want(2, 1);
+  await until(() => film.jobs.size === 2 && a.mesh.held.length >= 2 * (P / MAX_PAYLOAD));
+  a.swarm.setShare(false);
+  assert.equal(film.jobs.size, 0);
+  assert.equal(a.mesh.held.length, 0, 'nothing of the file is left to send');
+  assert.deepEqual(a.mesh.out(T.DENY).map((x) => [x.f.req, x.f.flags]), [[1, DENIED.UNAVAILABLE], [2, DENIED.UNAVAILABLE]]);
+  net.closeAll();
+});
+
+test('a piece that does not fit in the queue is taken back and answered busy, not left cut short', async () => {
+  const { net, a, film, want } = await stuckSetup();
+  a.mesh.failSends = 3; // the third frame of the piece does not fit
+  want(1, 0);
+  await until(() => a.mesh.out(T.DENY).length === 1);
+  assert.equal(a.mesh.out(T.DENY)[0].f.flags, DENIED.BUSY);
+  assert.deepEqual(a.mesh.dropped.at(-1), ['bob', 'j1']);
+  assert.equal(a.mesh.held.length, 0);
+  assert.equal(film.jobs.size, 0);
+  net.closeAll();
+});
+
+test('a friend that claims every piece and always answers busy: the next choice is asked, then it is skipped', async () => {
+  const net = new Net();
+  const data = makeData(8 * P);
+  const server = makeServer(data);
+  const c = net.node('c');
+  const m = net.node('m'); // the liar
+  const s = net.node('s'); // an honest streamer
+  net.connect('c', 'm', 's');
+  const fc = driveFile(c.swarm, data, server);
+  fc.swarm.activate();
+  driveFile(s.swarm, data, server).swarm.activate();
+  await sleep(30);
+  const film = c.swarm.film;
+  // m claims to have every piece cached; it answers every want with BUSY
+  c.swarm.have.set('m', { key: film.key, local: false, ranges: [[0, 1000]], via: 'drive', subs: [] });
+  m.swarm.destroy();
+  m.mesh.addEventListener('film', (e) => {
+    const f = decodeFrame(e.detail.data);
+    if (f.type === T.WANT) net.film('m', 'c', encodeFrame({ type: T.DENY, req: f.req, key: f.key, piece: f.piece, flags: DENIED.BUSY }));
+  });
+  // A piece whose assigned fetcher is s ([c, m, s]: p mod 3 === 2): after m's busy, c asks s instead of the server.
+  assert((await read(fc, 2 * P, 3 * P)).equals(data.subarray(2 * P, 3 * P)));
+  assert.deepEqual(c.mesh.out(T.WANT).map((x) => x.to), ['m', 's']);
+  // m keeps answering busy: after busyLimit answers in a row it is skipped for a while
+  for (let p = 3; p < 3 + c.swarm.busyLimit; p++) await read(fc, p * P, (p + 1) * P);
+  assert.equal(c.swarm.bad.get('m') > c.swarm.now(), true, 'm is skipped');
+  const before = c.mesh.out(T.WANT).filter((x) => x.to === 'm').length;
+  await read(fc, 7 * P, 8 * P);
+  assert.equal(c.mesh.out(T.WANT).filter((x) => x.to === 'm').length, before, 'and not asked any more');
+  net.closeAll();
+});
+
+test('a read whose signal is already aborted starts no work (no want is sent)', async () => {
+  const net = new Net();
+  const data = makeData(2 * P);
+  const a = net.node('a');
+  net.node('h');
+  net.connect('a', 'h');
+  net.nodes.get('h').swarm.openLocal(new Blob([data]));
+  const rf = peerFile(a.swarm, data);
+  rf.swarm.activate();
+  await sleep(40);
+  const ctrl = new AbortController();
+  ctrl.abort();
+  await assert.rejects(rf.request(0, P - 1, ctrl.signal, {}), { name: 'AbortError' });
+  await sleep(20);
+  assert.equal(a.mesh.out(T.WANT).length, 0);
+  assert.equal(a.swarm.film.inflight.size, 0);
+  net.closeAll();
+});
+
+test('cues: a friend gets the same track at most once per cueReqMs (no amplification)', async () => {
+  const { net, a, b } = await cueSetup();
+  let sent = 0;
+  const realSend = b.mesh.send.bind(b.mesh);
+  b.mesh.send = (id, msg) => {
+    if (msg.type === 'sub-cues') sent++;
+    return realSend(id, msg);
+  };
+  const key = b.swarm.film.key;
+  for (let i = 0; i < 20; i++) b.mesh.dispatchEvent(new CustomEvent('message', { detail: { peer: { id: 'a' }, msg: { type: 'sub-cues-req', key, track: 'e3' } } }));
+  assert.equal(sent, 1);
+  const realNow = b.swarm.now;
+  b.swarm.now = () => realNow.call(b.swarm) + b.swarm.cueReqMs;
+  b.mesh.dispatchEvent(new CustomEvent('message', { detail: { peer: { id: 'a' }, msg: { type: 'sub-cues-req', key, track: 'e3' } } }));
+  assert.equal(sent, 2, 'answered again once the time passed');
+  net.closeAll();
+});
+
+test('cues: pending requests end when the film closes or the friend leaves, not after the timeout', async () => {
+  const { net, a, b } = await cueSetup({ cueTimeoutMs: 60_000 });
+  net.silent.add('b');
+  b.swarm.subSrc = null; // b will not answer
+  let p = a.swarm.fetchCues('e3');
+  await sleep(10);
+  assert.equal(a.swarm.cueReqs.size, 1);
+  a.mesh.dispatchEvent(new CustomEvent('peer-removed', { detail: { peer: { id: 'b' } } }));
+  assert.equal(await p, null);
+  assert.equal(a.swarm.cueReqs.size, 0);
+  // again, and close the film this time
+  const { net: net2, a: a2 } = await cueSetup({ cueTimeoutMs: 60_000 });
+  net2.nodes.get('b').swarm.subSrc = null;
+  p = a2.swarm.fetchCues('e3');
+  await sleep(10);
+  a2.swarm.closeFilm();
+  assert.equal(await p, null);
+  assert.equal(a2.swarm.cueReqs.size, 0);
+  assert.equal(a2.swarm.cueFetches.size, 0);
+  net.closeAll();
+  net2.closeAll();
 });

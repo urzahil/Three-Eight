@@ -288,6 +288,7 @@ class ServerReply extends Error {
 
 /** Run `fn(signal)` once per key, shared by all callers; it is aborted when every caller has aborted. */
 function shared(map, key, signal, fn) {
+  if (signal?.aborted) return Promise.reject(abortError()); // nobody to start the work for
   let e = map.get(key);
   if (e && e.ctrl.signal.aborted) e = null;
   if (!e) {
@@ -393,7 +394,7 @@ class Film {
 export class Swarm extends EventTarget {
   /**
    * @param {object} mesh  mesh.js Mesh: peers (id -> Peer with filmOpen), send(id, msg), broadcast(msg),
-   *   sendFilm(id, bytes, tag), dropFilm(id, tag), and the events 'message', 'film', 'channel-open', 'film-open',
+   *   sendFilm(id, bytes, tag), dropFilm(id, tag), optionally whenFilmSent(id, tag) and filmBacklog(id), and the events 'message', 'film', 'channel-open', 'film-open',
    *   'film-close', 'peer-removed'
    * @param {object} [o]  tunables (the tests make the times small)
    */
@@ -408,6 +409,12 @@ export class Swarm extends EventTarget {
     this.soleTries = o.soleTries ?? 3; // failures in a row after which even the only holders of a film are left alone
     this.maxServing = o.maxServing ?? 8; // pieces sent to friends at once (memory: about 2 MiB each)
     this.maxPerPeer = o.maxPerPeer ?? 3; // ... and for one friend
+    // Film bytes waiting to go to one friend past which its wants are refused as busy (a friend that stops reading).
+    this.maxBacklog = o.maxBacklog ?? (this.maxPerPeer + 1) * this.pieceSize;
+    this.busyLimit = o.busyLimit ?? 4; // "busy" answers in a row after which a friend is skipped for a while
+    this.busyRuns = new Map(); // peerId -> "busy" answers in a row
+    this.cueReqMs = o.cueReqMs ?? 5000; // a friend's request for the same subtitle track is answered once per this
+    this.cueServed = new Map(); // `${peerId}|${track}` -> when we last answered it
     this.maxWantsPerPeer = o.maxWantsPerPeer ?? 2; // pieces I ask one friend for at once
     this.advertiseMs = o.advertiseMs ?? 1000;
     this.maxRanges = o.maxRanges ?? 32;
@@ -446,6 +453,8 @@ export class Swarm extends EventTarget {
         this.have.delete(e.detail.peer.id);
         this.bad.delete(e.detail.peer.id);
         this.fails.delete(e.detail.peer.id);
+        this.busyRuns.delete(e.detail.peer.id);
+        this._forgetCuePeer(e.detail.peer.id);
         this._peerGone(e.detail.peer.id);
         this._emit('change');
       }),
@@ -454,6 +463,7 @@ export class Swarm extends EventTarget {
 
   destroy() {
     this.closeFilm();
+    this._dropCueReqs();
     clearTimeout(this._timer);
     for (const off of this._off) off();
   }
@@ -577,6 +587,7 @@ export class Swarm extends EventTarget {
 
   _teardown(film) {
     film.closed = true;
+    this._dropCueReqs(film);
     film.active = false;
     film.fpCtrl?.abort();
     for (const e of film.inflight.values()) e.ctrl.abort();
@@ -660,9 +671,10 @@ export class Swarm extends EventTarget {
    */
   fetchCues(track) {
     if (!TRACK_RE.test(track)) return Promise.resolve(null);
-    let p = this.cueFetches.get(track);
-    if (p) return p;
     const film = this.film;
+    const fk = `${film?.key || ''}|${track}`;
+    let p = this.cueFetches.get(fk);
+    if (p) return p;
     p = (async () => {
       const asked = new Set();
       for (;;) {
@@ -672,21 +684,41 @@ export class Swarm extends EventTarget {
         asked.add(h.id);
         const cues = await new Promise((resolve) => {
           const k = `${h.id}|${track}`;
+          this.cueReqs.get(k)?.resolve(null); // an older request of another film
           const timer = setTimeout(() => { this.cueReqs.delete(k); resolve(null); }, this.cueTimeoutMs);
-          this.cueReqs.set(k, { resolve: (v) => { clearTimeout(timer); this.cueReqs.delete(k); resolve(v); } });
+          this.cueReqs.set(k, { peerId: h.id, film, resolve: (v) => { clearTimeout(timer); this.cueReqs.delete(k); resolve(v); } });
           if (!this.mesh.send(h.id, { type: 'sub-cues-req', key: h.key, track })) this.cueReqs.get(k).resolve(null);
         });
         if (cues) return cues;
       }
-    })().finally(() => this.cueFetches.delete(track));
-    this.cueFetches.set(track, p);
+    })().finally(() => {
+      if (this.cueFetches.get(fk) === p) this.cueFetches.delete(fk);
+    });
+    this.cueFetches.set(fk, p);
     return p;
+  }
+
+  /** Give up the pending cue requests of a film that closed (all of them without one): their fetches end at once. */
+  _dropCueReqs(film = null) {
+    for (const r of [...this.cueReqs.values()]) if (!film || r.film === film) r.resolve(null);
+    if (!film) this.cueFetches.clear();
+    this.cueServed.clear();
+  }
+
+  /** A friend left: don't wait for its answers, and forget when we answered it. */
+  _forgetCuePeer(id) {
+    for (const r of [...this.cueReqs.values()]) if (r.peerId === id) r.resolve(null);
+    for (const k of [...this.cueServed.keys()]) if (k.startsWith(`${id}|`)) this.cueServed.delete(k);
   }
 
   _onCueReq(peer, msg) {
     const f = this.film;
     if (!f || f.closed || typeof msg.key !== 'string' || !f.keys.has(msg.key) || typeof msg.track !== 'string' || !TRACK_RE.test(msg.track)) return;
     if (f.local && !this.share) return;
+    // Answering costs a serialization of up to several MiB: a friend gets the same track at most once per cueReqMs.
+    const k = `${peer.id}|${msg.track}`;
+    const now = this.now();
+    if (now - (this.cueServed.get(k) ?? -Infinity) < this.cueReqMs) return;
     let cues = null;
     try {
       if (this._subList().includes(msg.track)) cues = this.subSrc.get(msg.track);
@@ -694,6 +726,7 @@ export class Swarm extends EventTarget {
       cues = null;
     }
     if (!cues) return;
+    this.cueServed.set(k, now);
     this.mesh.send(peer.id, { type: 'sub-cues', key: msg.key, track: msg.track, cues });
   }
 
@@ -801,7 +834,7 @@ export class Swarm extends EventTarget {
    * assigned fetcher streamers[p mod N] (me plus the streamers of this film) is, and if that is me,
    * I go to the origin myself (so `peers` is empty).
    */
-  _plan(film, p) {
+  _plan(film, p, exclude = null) {
     const now = this.now();
     // Every connected streamer of this film, also the ones I skip for a while (bad): the assignment is made over
     // all of them, like the other viewers make it, so that skipping a friend moves only that friend's pieces.
@@ -810,7 +843,10 @@ export class Swarm extends EventTarget {
     const all = [...this.have].filter(([id, h]) => !h.local && film.keys.has(h.key) && this._usable(id)).map(([id]) => id);
     const streamers = all.filter((id) => !(this.bad.get(id) > now));
     const origin = !!film.server || this._locals(film, p).length > 0;
-    const cached = streamers.filter((id) => inRanges(this.have.get(id).ranges, p)).sort();
+    // A friend already asked for this piece (it failed or said busy) is not the one with it cached any more: the
+    // next one is, or the assigned fetcher. (Ranges are only what a friend claims: one that claims everything and
+    // answers "busy" must not send every piece to the origin.)
+    const cached = streamers.filter((id) => !exclude?.has(id) && inRanges(this.have.get(id).ranges, p)).sort();
     if (cached.length) return { peers: [cached[p % cached.length]], origin };
     if (!origin) return { peers: [], origin: false };
     let fetcher = assignFetcher(p, [this.selfId, ...all]);
@@ -889,7 +925,7 @@ export class Swarm extends EventTarget {
         this.stats.peers += data.length;
         return data;
       }
-      plan = this._plan(film, p);
+      plan = this._plan(film, p, tried);
     }
     if (!plan.origin) throw this._noOrigin();
     if (tried.size) this.stats.fallbacks++;
@@ -1000,8 +1036,10 @@ export class Swarm extends EventTarget {
         clearTimeout(acq.total);
         sig.removeEventListener('abort', onAbort);
         this._unslot(film, id);
-        if (data) this.fails.delete(id);
-        else {
+        if (data) {
+          this.fails.delete(id);
+          this.busyRuns.delete(id);
+        } else {
           if (!silent && !sig.aborted) this._markBad(id, hard);
           if (this._usable(id)) this.mesh.sendFilm(id, encodeFrame({ type: T.CANCEL, req, key: kid, piece: p }), `c${req}`, URGENT);
         }
@@ -1041,6 +1079,7 @@ export class Swarm extends EventTarget {
       case T.CANCEL: {
         const job = film.jobs.get(`${peer.id}:${f.req}`);
         if (job) this._cancelJob(film, job);
+        else this.mesh.dropFilm(peer.id, `j${f.req}`); // whatever may still wait in the queue for it
         return;
       }
       case T.DATA:
@@ -1048,8 +1087,16 @@ export class Swarm extends EventTarget {
       case T.DENY: {
         const acq = film.acqs.get(f.req);
         if (!acq || acq.peerId !== peer.id || acq.p !== f.piece) return;
-        if (f.flags === DENIED.BUSY) acq.finish(null, true);
-        else acq.finish(null, false, true); // it can't serve this film (stopped sharing): not even as the last resort
+        if (f.flags === DENIED.BUSY) {
+          // Busy now and then is normal; a friend that is busy every time is left alone for a while.
+          const runs = (this.busyRuns.get(peer.id) || 0) + 1;
+          this.busyRuns.set(peer.id, runs);
+          if (runs >= this.busyLimit) {
+            this.busyRuns.delete(peer.id);
+            this._markBad(peer.id);
+          }
+          acq.finish(null, true);
+        } else acq.finish(null, false, true); // it can't serve this film (stopped sharing): not even as the last resort
         return;
       }
       default:
@@ -1091,6 +1138,8 @@ export class Swarm extends EventTarget {
     let mine = 0;
     for (const j of film.jobs.values()) if (j.peerId === peer.id) mine++;
     if (mine >= this.maxPerPeer || film.jobs.size >= this.maxServing) return this._deny(peer.id, f, DENIED.BUSY);
+    // A friend that does not read what it asked for: its film bytes pile up here. No more for it until they drain.
+    if ((this.mesh.filmBacklog?.(peer.id) || 0) >= this.maxBacklog) return this._deny(peer.id, f, DENIED.BUSY);
     const job = { id, peerId: peer.id, req: f.req, key: f.key, p: f.piece, cancelled: false, ctrl: new AbortController() };
     film.jobs.set(id, job);
     this._serve(film, job).finally(() => {
@@ -1140,10 +1189,18 @@ export class Swarm extends EventTarget {
     for (let off = 0; off < data.length; off += MAX_PAYLOAD) {
       const payload = data.subarray(off, Math.min(data.length, off + MAX_PAYLOAD));
       if (!this.mesh.sendFilm(job.peerId, encodeFrame({ type: T.DATA, req: job.req, key: job.key, piece: job.p, offset: off, payload }), tag)) {
+        // The channel closed, or the friend's queue is full: take back what is queued of this piece, and say busy
+        // (a piece cut short would only time out at the friend).
         job.cancelled = true;
+        this.mesh.dropFilm(job.peerId, tag);
+        this._deny(job.peerId, reply, DENIED.BUSY);
         return;
       }
     }
+    // The job lasts until its frames have left the queue: until then it counts against maxPerPeer and maxServing
+    // (so a friend that stops reading cannot make the queue grow), and CANCEL or setShare(false) still find it.
+    await this.mesh.whenFilmSent?.(job.peerId, tag);
+    if (job.cancelled) return;
     this.stats.served += data.length;
   }
 }

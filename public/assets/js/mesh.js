@@ -27,6 +27,11 @@ const DATA_LOW = 256 * 1024;
 // FILM_HIGH bytes of pieces, not behind every piece queued for that friend.
 const FILM_HIGH = 1024 * 1024;
 const FILM_LOW = 256 * 1024;
+// Film bytes that may wait in one peer's queue. The swarm serves a few pieces of 1 MiB at once per friend (and
+// waits for them to leave the queue before it takes more); this is the hard limit behind that.
+// ICE candidates kept while the remote description is not set yet.
+const MAX_PENDING_CANDIDATES = 128;
+export const MAX_FILM_QUEUED = 16 * 1024 * 1024;
 
 // Rebuilding a link: at most MAX_REBUILDS in a row without the channel opening, at least MIN_REBUILD_MS apart.
 const MAX_REBUILDS = 6;
@@ -222,6 +227,111 @@ export class ChunkSender {
   }
 }
 
+/**
+ * Binary film messages for one peer's film channel. A message goes to the channel while its buffer is at or below
+ * FILM_HIGH, otherwise it waits here. Every message carries a tag, so drop() can take back what was not yet handed
+ * to the channel, and whenSent(tag) tells when the last message with that tag left the queue (or was dropped).
+ * At most `maxQueued` bytes wait: a peer that stops reading cannot make us buffer without end.
+ */
+export class FilmQueue {
+  constructor(ch, maxQueued = MAX_FILM_QUEUED) {
+    this.ch = ch;
+    this.queue = []; // [{ buf, tag }]
+    this.queued = 0; // bytes in queue
+    this.maxQueued = maxQueued;
+    this.tags = new Map(); // tag -> messages with it in the queue
+    this.waiters = new Map(); // tag -> [resolve]
+  }
+
+  /** Returns false if the channel is not open, or the message does not fit in the queue. */
+  send(buf, tag = '', { urgent = false } = {}) {
+    if (this.ch.readyState !== 'open') return false;
+    if (urgent) {
+      try {
+        this.ch.send(buf);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (this.queued + buf.byteLength > this.maxQueued) return false;
+    this.queue.push({ buf, tag });
+    this.queued += buf.byteLength;
+    this.tags.set(tag, (this.tags.get(tag) || 0) + 1);
+    this.pump();
+    return true;
+  }
+
+  pump() {
+    const ch = this.ch;
+    while (this.queue.length && ch.readyState === 'open' && ch.bufferedAmount <= FILM_HIGH) {
+      const m = this.queue.shift();
+      this.queued -= m.buf.byteLength;
+      try {
+        ch.send(m.buf);
+      } catch {
+        this.queue.unshift(m); // counted as dropped by clear()
+        this.queued += m.buf.byteLength;
+        this.clear();
+        return;
+      }
+      this._left(m.tag);
+    }
+  }
+
+  /** Remove the queued (not yet handed to the channel) messages with this tag, or for which `tag(t)` is true. Returns the tags dropped. */
+  drop(tag) {
+    const match = typeof tag === 'function' ? tag : (t) => t === tag;
+    const gone = new Set();
+    if (!this.queue.length) return gone;
+    this.queue = this.queue.filter((m) => {
+      if (!match(m.tag)) return true;
+      this.queued -= m.buf.byteLength;
+      gone.add(m.tag);
+      this._left(m.tag);
+      return false;
+    });
+    return gone;
+  }
+
+  /** Resolves when no message with this tag waits in the queue any more (sent, dropped, or the queue cleared). */
+  whenSent(tag) {
+    if (!this.tags.get(tag)) return Promise.resolve();
+    return new Promise((resolve) => {
+      const list = this.waiters.get(tag) || [];
+      list.push(resolve);
+      this.waiters.set(tag, list);
+    });
+  }
+
+  /** Bytes not yet delivered to the network: queued here or buffered by the channel. */
+  get backlog() {
+    return this.queued + (this.ch.readyState === 'open' ? this.ch.bufferedAmount : 0);
+  }
+
+  clear() {
+    this.queue = [];
+    this.queued = 0;
+    this.tags.clear();
+    const waiters = [...this.waiters.values()].flat();
+    this.waiters.clear();
+    for (const w of waiters) w();
+  }
+
+  _left(tag) {
+    const n = (this.tags.get(tag) || 1) - 1;
+    if (n > 0) {
+      this.tags.set(tag, n);
+      return;
+    }
+    this.tags.delete(tag);
+    const list = this.waiters.get(tag);
+    if (!list) return;
+    this.waiters.delete(tag);
+    for (const w of list) w();
+  }
+}
+
 class Peer {
   constructor(mesh, id, name) {
     this.mesh = mesh;
@@ -288,10 +398,9 @@ class Peer {
 
     // Second negotiated channel (id 1): film pieces. Reliable and ordered, like the first.
     this.filmOpen = false;
-    this.filmQueue = []; // [{ buf, tag }] waiting for the buffer to drain
-    this.filmQueued = 0; // bytes in filmQueue
     this.film = pc.createDataChannel('film', { negotiated: true, id: 1, ordered: true });
     this.film.binaryType = 'arraybuffer';
+    this.filmOut = new FilmQueue(this.film);
     this.film.bufferedAmountLowThreshold = FILM_LOW;
     this.film.onopen = () => {
       this.filmOpen = true;
@@ -300,12 +409,11 @@ class Peer {
     this.film.onclose = () => {
       const was = this.filmOpen;
       this.filmOpen = false;
-      this.filmQueue = [];
-      this.filmQueued = 0;
+      this.filmOut.clear();
       // A peer we closed ourselves is reported by 'peer-removed'; a stale one must not disturb its replacement.
       if (was && !this.closed) this.mesh._emit('film-close', { peer: this });
     };
-    this.film.onbufferedamountlow = () => this._pumpFilm();
+    this.film.onbufferedamountlow = () => this.filmOut.pump();
     this.film.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) this.mesh._emit('film', { peer: this, data: ev.data });
     };
@@ -451,7 +559,8 @@ class Peer {
         }
       } else if (data.candidate) {
         if (!pc.remoteDescription) {
-          this.pendingCandidates.push(data.candidate);
+          // Bounded: a peer could send candidates without ever sending a description.
+          if (this.pendingCandidates.length < MAX_PENDING_CANDIDATES) this.pendingCandidates.push(data.candidate);
           return;
         }
         try {
@@ -471,55 +580,28 @@ class Peer {
   }
 
   /**
-   * Send one binary film message (an ArrayBuffer or typed array). It goes out at once while the channel's
-   * buffer is below the high-water mark, otherwise it waits in a queue. `tag` lets dropFilm() remove it
-   * again. An `urgent` message (a few bytes) goes to the channel at once, ahead of the queue; it cannot be
-   * dropped. Returns false if the film channel is not open.
+   * Send one binary film message (an ArrayBuffer or typed array); see FilmQueue. An `urgent` message (a few bytes)
+   * goes to the channel at once, ahead of the queue; it cannot be dropped. Returns false if the film channel is not
+   * open, or the queue is full.
    */
-  sendFilm(buf, tag = '', { urgent = false } = {}) {
-    if (!this.filmOpen || this.film.readyState !== 'open') return false;
-    if (urgent) {
-      try {
-        this.film.send(buf);
-        return true;
-      } catch {
-        return false;
-      }
-    }
-    this.filmQueue.push({ buf, tag });
-    this.filmQueued += buf.byteLength;
-    this._pumpFilm();
-    return true;
+  sendFilm(buf, tag = '', opts = {}) {
+    if (!this.filmOpen) return false;
+    return this.filmOut.send(buf, tag, opts);
   }
 
-  _pumpFilm() {
-    const ch = this.film;
-    while (this.filmQueue.length && ch.readyState === 'open' && ch.bufferedAmount <= FILM_HIGH) {
-      const { buf } = this.filmQueue.shift();
-      this.filmQueued -= buf.byteLength;
-      try {
-        ch.send(buf);
-      } catch {
-        this.filmQueue = [];
-        this.filmQueued = 0;
-        return;
-      }
-    }
-  }
-
-  /** Remove queued (not yet handed to the channel) film messages with this tag. */
+  /** Remove queued (not yet handed to the channel) film messages with this tag (or matching it, a function). */
   dropFilm(tag) {
-    if (!this.filmQueue.length) return;
-    this.filmQueue = this.filmQueue.filter((m) => {
-      if (m.tag !== tag) return true;
-      this.filmQueued -= m.buf.byteLength;
-      return false;
-    });
+    return this.filmOut.drop(tag);
+  }
+
+  /** Resolves once no film message with this tag waits to be handed to the channel. */
+  whenFilmSent(tag) {
+    return this.filmOut.whenSent(tag);
   }
 
   /** Bytes of film data not yet delivered to the network (queued or buffered). */
   get filmBacklog() {
-    return this.filmQueued + (this.film.readyState === 'open' ? this.film.bufferedAmount : 0);
+    return this.filmOut.backlog;
   }
 
   _onData(raw) {
@@ -550,7 +632,9 @@ class Peer {
     clearTimeout(this._staleCheck);
     clearInterval(this._sweepTimer);
     this.writer.clear();
+    this.filmOut.clear();
     this.chunks.clear();
+    this.pendingCandidates = [];
     try {
       this.dc.close();
       this.film.close();
@@ -871,8 +955,22 @@ export class Mesh extends EventTarget {
     return this.peers.get(id)?.sendFilm(buf, tag, opts) || false;
   }
 
+  /** Take back film messages queued for a peer (see Peer.dropFilm). Returns the tags dropped. */
   dropFilm(id, tag) {
-    this.peers.get(id)?.dropFilm(tag);
+    return this.peers.get(id)?.dropFilm(tag) || new Set();
+  }
+
+  /** Resolves once no film message with this tag waits in the queue for that peer. */
+  whenFilmSent(id, tag) {
+    return this.peers.get(id)?.whenFilmSent(tag) || Promise.resolve();
+  }
+
+  /** Bytes of film data not yet delivered to a peer (or to all of them, without an id). */
+  filmBacklog(id) {
+    if (id !== undefined) return this.peers.get(id)?.filmBacklog || 0;
+    let n = 0;
+    for (const p of this.peers.values()) n += p.filmBacklog;
+    return n;
   }
 
   broadcast(msg) {

@@ -181,34 +181,118 @@ test('MKV inflate: corrupt data and decompression bombs give null, real blocks t
   assert.strictEqual(await inflate(bomb), null, 'stops at the limit');
 });
 
-test('MP4: sample counts the file cannot hold make the track unusable instead of allocating them', async () => {
+// ---- tiny MP4 files built by hand -------------------------------------------------------------------------------
+const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const ascii = (t) => [...t].map((c) => c.charCodeAt(0));
+const mbox = (type, ...body) => {
+  const flat = body.flat();
+  return [...u32(8 + flat.length), ...ascii(type), ...flat];
+};
+const zeros = (n) => new Array(n).fill(0);
+const mdhd = (timescale = 1000) => mbox('mdhd', zeros(12), u32(timescale), zeros(8));
+const hdlr = (h = 'vide') => mbox('hdlr', zeros(8), ascii(h), zeros(13));
+/** A moov with one track of handler `h` and sample table `stbl` (byte arrays), and optional extra moov children. */
+const trak = (stbl, { h = 'vide', timescale = 1000 } = {}) => mbox('trak', mbox('tkhd', zeros(84)), mbox('mdia', mdhd(timescale), hdlr(h), mbox('minf', mbox('stbl', stbl))));
+const moovOf = (...traks) => mbox('moov', ...traks);
+const mp4 = (...parts) => new Blob([new Uint8Array(parts.flat())]);
+/** Open, collecting console.warn lines. */
+async function openMp4(blob) {
   const { Mp4Demuxer } = await import('../public/assets/js/player/mp4.js');
-  const u32 = (n) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
-  const box = (type, ...body) => {
-    const flat = body.flat();
-    return [...u32(8 + flat.length), ...[...type].map((c) => c.charCodeAt(0)), ...flat];
-  };
-  const fullZeros = (n) => new Array(n).fill(0);
-  const movie = (stbl) => new Uint8Array(box('moov', box('trak',
-    box('tkhd', fullZeros(84)),
-    box('mdia', box('mdhd', fullZeros(24)), box('hdlr', [0, 0, 0, 0, 0, 0, 0, 0, ...'vide'].map((c) => (typeof c === 'string' ? c.charCodeAt(0) : c)), fullZeros(13)),
-      box('minf', box('stbl', stbl))))));
-  const cases = {
-    'fixed sample size, 50 million samples in a tiny file': box('stsz', [0, 0, 0, 0], u32(1), u32(50_000_000)),
-    'a table of 100 million entries in a 20-byte box': box('stsz', [0, 0, 0, 0], u32(0), u32(100_000_000)),
-    'a chunk table larger than its box': [...box('stsz', [0, 0, 0, 0], u32(0), u32(0)), ...box('co64', [0, 0, 0, 0], u32(30_000_000))],
-  };
   const warn = console.warn;
+  const logged = [];
+  console.warn = (...a) => logged.push(a.map(String).join(' '));
   try {
-    for (const [name, stbl] of Object.entries(cases)) {
-      const logged = [];
-      console.warn = (...a) => logged.push(a.map(String).join(' '));
-      await assert.rejects(Mp4Demuxer.open(new Blob([movie(stbl)])), /No tracks/, name);
-      assert.match(logged.join('\n'), /impossible (sample|entry) count/, name);
-    }
+    return { d: await Mp4Demuxer.open(blob).catch((e) => e), logged: logged.join('\n') };
   } finally {
     console.warn = warn;
   }
+}
+/** A minimal sample table: n samples of `size` bytes, one chunk at offset 0, every sample 1 tick long. */
+const stblOf = (n, size, { stsc = [1, n, 1], stts = [n, 1] } = {}) => [
+  ...mbox('stsz', zeros(4), u32(size), u32(n)),
+  ...mbox('stco', zeros(4), u32(1), u32(0)),
+  ...mbox('stsc', zeros(4), u32(stsc.length / 3), stsc.flatMap(u32)),
+  ...mbox('stts', zeros(4), u32(stts.length / 2), stts.flatMap(u32)),
+];
+
+test('MP4: sample counts the file cannot hold make the track unusable instead of allocating them', async () => {
+  const cases = {
+    'fixed sample size, 50 million samples in a tiny file': mbox('stsz', [0, 0, 0, 0], u32(1), u32(50_000_000)),
+    'a table of 100 million entries in a 20-byte box': mbox('stsz', [0, 0, 0, 0], u32(0), u32(100_000_000)),
+    'a chunk table larger than its box': [...mbox('stsz', [0, 0, 0, 0], u32(0), u32(0)), ...mbox('co64', [0, 0, 0, 0], u32(30_000_000))],
+  };
+  for (const [name, stbl] of Object.entries(cases)) {
+    const { d, logged } = await openMp4(mp4(moovOf(trak(stbl))));
+    assert.match(String(d), /No tracks/, name);
+    assert.match(logged, /impossible (sample|entry) count/, name);
+  }
+});
+
+test('MP4: an stsc run with zero samples per chunk up to chunk 4 billion ends at once', async () => {
+  // first chunk 1, 0 samples per chunk; next run starts at chunk 0xFFFFFFFF: billions of empty chunks
+  const stbl = stblOf(10, 4, { stsc: [1, 0, 1, 0xffffffff, 10, 1] });
+  const t0 = Date.now();
+  const { d } = await openMp4(mp4(moovOf(trak(stbl))));
+  assert(Date.now() - t0 < 1000, 'no 4-billion-step loop');
+  assert.equal(d.tracks.length, 1);
+  // and a first chunk of 0 (chunks count from 1) does not index chunk -1
+  const { d: d2 } = await openMp4(mp4(moovOf(trak(stblOf(3, 4, { stsc: [0, 3, 1] })))));
+  assert.deepEqual([...d2.tracks[0].offsets], [0, 4, 8]);
+});
+
+test('MP4: a moov with a 64-bit size header still finds its tracks', async () => {
+  const body = [...trak(stblOf(2, 4))];
+  const size = 16 + body.length;
+  const moov64 = [...u32(1), ...ascii('moov'), ...u32(0), ...u32(size), ...body];
+  const { d } = await openMp4(mp4(moov64));
+  assert.equal(d.tracks?.length, 1, String(d));
+  assert.equal(d.tracks[0].count, 2);
+});
+
+test('MP4: a track with timescale 0 is skipped (it would divide by zero)', async () => {
+  const { d, logged } = await openMp4(mp4(moovOf(trak(stblOf(2, 4), { timescale: 0 }), trak(stblOf(2, 4)))));
+  assert.equal(d.tracks.length, 1);
+  assert.match(logged, /timescale 0/);
+});
+
+test('MP4: a file of endless tiny top-level boxes is given up on', async () => {
+  const many = [];
+  for (let i = 0; i < 5000; i++) many.push(...mbox('free'));
+  const { d } = await openMp4(mp4(many, moovOf(trak(stblOf(1, 4)))));
+  assert.match(String(d), /No moov box found/);
+});
+
+test('MP4: a sample larger than any real frame is refused, not read into memory', async () => {
+  const { MAX_SAMPLE_BYTES } = await import('../public/assets/js/player/mp4.js');
+  const { d } = await openMp4(mp4(moovOf(trak(stblOf(1, 4)))));
+  const t = d.tracks[0];
+  t.sizes[0] = MAX_SAMPLE_BYTES + 1;
+  await assert.rejects(d.readSamples(t, 0, 1), /impossible size/);
+});
+
+test('MP4: audio samples with zero durations are read in bounded batches', async () => {
+  const n = 10_000;
+  const { d } = await openMp4(mp4(moovOf(trak(stblOf(n, 1, { stts: [n, 0] }), { h: 'soun' })), zeros(n)));
+  const t = d.tracks[0];
+  const c = d.createCursor(t.id);
+  const batch = await c.next();
+  assert(batch.samples.length < n, 'not every sample at once');
+  assert(batch.samples.length > 1);
+});
+
+test('MP4: the video sample entry gets data reference 1 (a MOV file may carry another)', async () => {
+  const avcC = mbox('avcC', [1, 0x64, 0, 0x28, 0xff, 0xe0, 0]);
+  const head = zeros(78);
+  head[7] = 7; // data_reference_index 7
+  const stsd = mbox('stsd', zeros(4), u32(1), mbox('avc1', head, avcC));
+  const { d } = await openMp4(mp4(moovOf(trak([...stsd, ...stblOf(1, 4)]))));
+  const se = d.tracks[0].sampleEntry;
+  assert.equal(d.tracks[0].codecString, 'avc1.640028');
+  assert.equal((se[8 + 6] << 8) | se[8 + 7], 1);
+  // an avcC too short for its profile bytes gives no codec string
+  const short = mbox('stsd', zeros(4), u32(1), mbox('avc1', zeros(78), mbox('avcC', [1, 0x64])));
+  const { d: d2 } = await openMp4(mp4(moovOf(trak([...short, ...stblOf(1, 4)]))));
+  assert.match(d2.tracks[0].unsupported, /video codec/);
 });
 
 test('closeGaps: a guessed 4 s end is trimmed to the next cue even when floating point does not give exactly 4', () => {
