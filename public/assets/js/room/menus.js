@@ -29,7 +29,11 @@ export class MovieMenus {
         const opening = $(menu).hidden;
         this._openMenu(opening ? menu : null);
         this._renderMenus();
-        if (opening) menuItems($(menu)).find((b) => b.getAttribute('aria-checked') === 'true' && !b.disabled)?.focus() ?? menuItems($(menu)).find((b) => !b.disabled)?.focus();
+        if (opening) {
+          // The checked entry, else the first one that can be chosen (focus() returns nothing: pick, then focus once).
+          const items = menuItems($(menu)).filter((b) => !b.disabled);
+          (items.find((b) => b.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
+        }
       };
       $(menu).addEventListener('keydown', (e) => this._menuKey(e, btn, menu));
     }

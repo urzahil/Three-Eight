@@ -161,6 +161,7 @@ export function closeGaps(s) {
     while (j < cues.length && cues[j].start <= c.start) j++;
     if (j < cues.length && c.end > cues[j].start) c.end = cues[j].start;
   }
+  lastActive.delete(cues); // ends changed in place: an answer kept for these cues may no longer hold
 }
 
 /** Normalize one cue extracted from a container. */
@@ -200,8 +201,37 @@ function longestCue(cues) {
   return m.max;
 }
 
+// The last answer of activeCues() for each cue list, and until when it holds: playback asks every frame, and the
+// answer only changes when a cue starts or ends. Without it, one long cue (a sign or song under thousands of short
+// lines) would make every frame walk back over all the cues since it started.
+const lastActive = new WeakMap(); // cues -> { n, from, until, out }
+
 /** Active cues at time t. cues must be sorted by start. */
 export function activeCues(cues, t) {
+  const last = lastActive.get(cues);
+  if (last && last.n === cues.length && t >= last.from && t < last.until) return last.out;
+  const out = scanActive(cues, t);
+  // The same cues show until the next one starts or one of these ends (no cue starts in between: the next start
+  // after t is the first one after idx).
+  let until = Infinity;
+  for (const c of out) if (c.end < until) until = c.end;
+  const next = cues[nextStart(cues, t)];
+  if (next && next.start < until) until = next.start;
+  lastActive.set(cues, { n: cues.length, from: t, until, out });
+  return out;
+}
+
+/** Index of the first cue that starts after t. */
+function nextStart(cues, t) {
+  let lo = 0, hi = cues.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].start <= t) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+function scanActive(cues, t) {
   let lo = 0, hi = cues.length - 1, idx = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;

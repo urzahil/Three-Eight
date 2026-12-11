@@ -28,6 +28,7 @@ export class Settings {
       const fs = !!(document.fullscreenElement || document.webkitFullscreenElement);
       document.body.classList.toggle('fullscreen', fs);
       setIcon($('m-full'), fs ? 'shrink' : 'expand');
+      setLabel($('m-full'), fs ? 'Exit full screen (f)' : 'Full screen (f)');
       // The shared screen's own button: in full screen only when its box is what fills the screen.
       const screenFs = fs && (document.fullscreenElement || document.webkitFullscreenElement) === $('screen-box');
       setIcon($('screen-full'), screenFs ? 'shrink' : 'expand');

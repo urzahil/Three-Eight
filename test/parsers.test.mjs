@@ -383,6 +383,25 @@ test('WebVTT: NOTE, STYLE and REGION blocks are not cues, even with "-->" in the
   assert.deepStrictEqual(parseVtt(vtt).map((c) => c.text), ['Real']);
 });
 
+test('activeCues: under a long cue, frames between cue changes do not scan the cues again', () => {
+  let reads = 0;
+  const cues = [{ start: 0, end: 1000, text: 'sign' }];
+  for (let i = 0; i < 5000; i++) cues.push({ start: 1 + i * 0.19, end: 1.1 + i * 0.19, text: 'line ' + i });
+  const counted = cues.map((c) => new Proxy(c, { get: (o, k) => { reads++; return o[k]; } }));
+  const first = activeCues(counted, 900.0).map((c) => c.text);
+  const one = reads;
+  reads = 0;
+  for (let k = 1; k <= 5; k++) assert.deepStrictEqual(activeCues(counted, 900.0 + k * 0.005).map((c) => c.text), first);
+  assert(reads < one / 10, `${reads} reads for 5 frames, ${one} for the first`);
+  // and the answer still changes when a cue starts or ends, or the time goes back
+  assert.deepStrictEqual(activeCues(counted, 1001).map((c) => c.text), []);
+  assert.deepStrictEqual(activeCues(counted, 900.0).map((c) => c.text), first);
+  const s = { cues: [{ start: 0, end: 4, text: 'a', guessed: true }, { start: 1, end: 2, text: 'b' }] };
+  assert.deepStrictEqual(activeCues(s.cues, 0.5).map((c) => c.text), ['a']);
+  closeGaps(s);
+  assert.deepStrictEqual(activeCues(s.cues, 3).map((c) => c.text), [], 'ends trimmed by closeGaps count');
+});
+
 test('an escaped tag in subtitle text stays text: &lt;i&gt; is not italics', () => {
   const [c] = parseSrt('1\n00:00:01,000 --> 00:00:02,000\n&lt;i&gt;literal&lt;/i&gt; and <i>real</i>\n');
   assert.doesNotMatch(c.text, /<i>literal/);
