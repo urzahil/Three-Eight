@@ -289,3 +289,50 @@ test('run(): an unexpected error is reported to the engine, not left as an unhan
   assert.equal(errors.length, 1);
   assert.match(errors[0].message, /removed/);
 });
+
+test('run(): a seek while a fragment is being appended does not leave the old position\'s end as lastEnd', async () => {
+  // Filling around element time 100 when the viewer jumps back to movie time 20 (element 30), during the append.
+  const engine = {
+    destroyed: false,
+    ms: { readyState: 'open', duration: 200 },
+    video: { currentTime: 90 },
+    demux: { createCursor: () => cursor },
+    wake() {},
+    waitWake: () => new Promise((r) => setTimeout(r, 1)),
+    fail(err) { throw err; },
+    checkEnd() {},
+  };
+  let nexts = 0;
+  const cursor = {
+    seek() {},
+    async next() {
+      nexts++;
+      // the first read: a fragment far ahead (old position); after the seek: nothing more, to end the test
+      if (nexts > 1) { engine.destroyed = true; return null; }
+      return { timescale: 1000, samples: [{ dts: 96000, pts: 96000, duration: 40, key: true, data: new Uint8Array(4) }] };
+    },
+  };
+  const sb = new EventTarget();
+  sb.updating = false;
+  sb.buffered = ranges([80, 96]);
+  sb.appendBuffer = () => {
+    sb.updating = true;
+    setTimeout(() => {
+      engine.video.currentTime = 30;
+      f.reposition(20); // the seek handler runs while the SourceBuffer is still updating
+      sb.updating = false;
+      sb.dispatchEvent(new Event('updateend'));
+    }, 0);
+  };
+  const f = new Feeder(engine, { id: 1, type: 'video' });
+  f.sb = sb;
+  f.updateTimeoutMs = 1000;
+  f.cursor = cursor;
+  // (a feeder that thinks it is full never reads again: end the run after a while, and see where it stands)
+  const stop = setTimeout(() => { engine.destroyed = true; }, 1000);
+  await f.run();
+  clearTimeout(stop);
+  assert.equal(nexts, 2, 'it read on from the new position');
+  assert.equal(f.lastEnd, -1, 'nothing appended at the new position yet');
+  assert.equal(f.bufferedAhead(30), 0, 'so the feeder goes on filling from the playhead');
+});
