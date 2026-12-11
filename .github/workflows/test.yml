@@ -41,6 +41,9 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The runner image ships a packages.microsoft.com apt source we don't need;
+      # when it fails (e.g. 403), apt-get update aborts the job. Drop it.
+      - run: sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d/ | xargs -r sudo rm -f
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
