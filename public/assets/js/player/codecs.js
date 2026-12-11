@@ -61,7 +61,9 @@ const AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000
 export function makeAsc(sampleRate, channels, objectType = 2) {
   let idx = AAC_RATES.indexOf(sampleRate);
   if (idx < 0) idx = 3;
-  return u8((objectType << 3) | (idx >> 1), ((idx & 1) << 7) | ((channels & 0xf) << 3));
+  // channelConfiguration (ISO 14496-3): 1-6 are that many channels, 7 is 7.1 (eight). 8 is reserved.
+  const config = channels === 8 ? 7 : channels & 0xf;
+  return u8((objectType << 3) | (idx >> 1), ((idx & 1) << 7) | (config << 3));
 }
 
 /** Parse the first AC-3 frame header into a dac3 box. */

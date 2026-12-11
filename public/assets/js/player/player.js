@@ -606,7 +606,9 @@ export class MoviePlayer extends EventTarget {
     }
     if (token !== this._loadToken) return;
     if (this.extracting === me) this.extracting = null;
-    if (ctl.signal.aborted) {
+    if (ctl.signal.aborted && s.complete) {
+      // installCues() stopped us: it filled the track with a friend's cues, which stay.
+    } else if (ctl.signal.aborted) {
       // Another subtitle was chosen meanwhile: forget the partial result, a later selection starts over.
       s.idle = true;
       s.progress = 0;

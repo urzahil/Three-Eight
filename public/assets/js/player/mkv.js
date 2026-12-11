@@ -58,18 +58,24 @@ function readHeader(b, o) {
     if (v !== 0xff) allOnes = false;
     size = size * 256 + v;
   }
+  // An 8-byte size can exceed what a double holds exactly: no real element is that large, so it only has to stay
+  // too large (MAX_ELEMENT, the file size), not exact.
+  if (size > Number.MAX_SAFE_INTEGER) size = Number.MAX_SAFE_INTEGER;
   return { id, size: allOnes ? UNKNOWN : size, headerLen: idLen + sizeLen };
 }
 
+/** An unsigned integer of `len` bytes; 0 when it is not all there (or longer than 8 bytes, which none is). */
 function readUint(b, o, len) {
+  if (len > MAX_UINT_SIZE || o + len > b.length) return 0;
   let v = 0;
   for (let i = 0; i < len; i++) v = v * 256 + b[o + i];
   return v;
 }
 
 function readFloat(b, o, len) {
+  if ((len !== 4 && len !== 8) || o + len > b.length) return 0;
   const dv = new DataView(b.buffer, b.byteOffset + o, len);
-  return len === 4 ? dv.getFloat32(0) : len === 8 ? dv.getFloat64(0) : 0;
+  return len === 4 ? dv.getFloat32(0) : dv.getFloat64(0);
 }
 
 /** Iterate the children of a fully-loaded master element. */
@@ -80,7 +86,10 @@ function* children(b, start = 0, end = b.length) {
     if (!h) return;
     const dataStart = o + h.headerLen;
     const size = h.size === UNKNOWN ? end - dataStart : h.size;
-    yield { id: h.id, start: dataStart, size, end: Math.min(end, dataStart + size) };
+    // A child that claims more than its parent holds (a truncated or damaged file) is not all there: half a number
+    // or half a frame is garbage, so it ends the list instead of being read past its parent (or cut short).
+    if (dataStart + size > end) return;
+    yield { id: h.id, start: dataStart, size, end: dataStart + size };
     o = dataStart + size;
   }
 }
@@ -237,8 +246,11 @@ export class MkvDemuxer {
     await this._followSeeks(seeks, heads, seen, readAt);
     if (!this.tracks.length) throw new Error('No tracks found');
     if (this.firstCluster == null) this.firstCluster = pos;
-    this.timescale = 1e9 / this.timecodeScale;
-    for (const t of this.tracks) t.timescale = this.timescale;
+    this.timescale = 1e9 / this.timecodeScale; // Matroska ticks per second
+    // The MP4 we build needs a whole number of ticks per second (mdhd stores an integer). With an unusual
+    // TimecodeScale (3 ms: 333.3/s; or above 1 s: below 1/s) samples are converted to microseconds instead.
+    this.outTimescale = Number.isInteger(this.timescale) && this.timescale >= 1 ? this.timescale : 1e6;
+    for (const t of this.tracks) t.timescale = this.outTimescale;
     this.cues.sort((a, b) => a.time - b.time);
     if (!this.duration && this.cues.length) this.duration = this.cues[this.cues.length - 1].time / this.timescale;
 
@@ -438,11 +450,12 @@ export class MkvDemuxer {
         continue;
       }
       if (h.id === ID.Timecode) {
-        await src.ensure(dataStart, h.size);
+        if (!(await src.ensure(dataStart, h.size))) return; // the file ends inside it
         clusterTc = readUint(src.view(dataStart, h.size), 0, h.size);
       } else if (h.id === ID.SimpleBlock || h.id === ID.BlockGroup) {
-        // Peek the track number before loading the whole block.
-        await src.ensure(dataStart, Math.min(h.size, 16));
+        // Peek the track number before loading the whole block: a Block header inside a BlockGroup (up to 12 bytes)
+        // and the track number (up to 8).
+        await src.ensure(dataStart, Math.min(h.size, 24));
         // Inside a BlockGroup the children may come in any order: only peek when Block is the first child,
         // otherwise load the whole group and check the track after parsing.
         let p = dataStart;
@@ -458,7 +471,7 @@ export class MkvDemuxer {
           tn = tl ? readUint(src.view(p, tl), 0, tl) - (0x80 >> (tl - 1)) * Math.pow(256, tl - 1) : -1;
         }
         if (!trackSet || !peek || trackSet.has(tn)) {
-          await src.ensure(dataStart, h.size);
+          if (!(await src.ensure(dataStart, h.size))) return; // the file ends inside the block: no frame from half of one
           const data = src.view(dataStart, h.size);
           let blk = null, duration = null, hasRef = false;
           if (h.id === ID.SimpleBlock) blk = parseBlock(data);
@@ -563,8 +576,9 @@ export class MkvDemuxer {
         if (!data) return; // a damaged block: skip it, keep the others
       }
       const start = blk.pts / this.timescale;
-      const dur = blk.duration != null ? blk.duration / this.timescale : 4; // player.js closeGaps() trims these 4 s
-      pending.get(blk.track).push({ start, end: start + dur, raw: td.decode(data) });
+      const guessed = blk.duration == null; // shown 4 s, unless the next cue comes first (subtitles.js closeGaps())
+      const dur = guessed ? 4 : blk.duration / this.timescale;
+      pending.get(blk.track).push(guessed ? { start, end: start + dur, raw: td.decode(data), guessed } : { start, end: start + dur, raw: td.decode(data) });
     };
 
     // Fast path: mkvmerge indexes every subtitle block in the Cues.
@@ -600,7 +614,7 @@ export class MkvDemuxer {
         await src.ensure(bpos, 16);
         const bh = readHeader(src.view(bpos, 16), 0);
         if (!bh || (bh.id !== ID.BlockGroup && bh.id !== ID.SimpleBlock) || bh.size === UNKNOWN || bh.size > MAX_ELEMENT) continue;
-        await src.ensure(bpos + bh.headerLen, bh.size);
+        if (!(await src.ensure(bpos + bh.headerLen, bh.size))) continue;
         const data = src.view(bpos + bh.headerLen, bh.size);
         let blk = null, duration = null;
         if (bh.id === ID.SimpleBlock) blk = parseBlock(data);
@@ -680,7 +694,9 @@ class MkvCursor {
   constructor(demux, track) {
     this.d = demux;
     this.t = track;
-    this.timescale = demux.timescale;
+    this.timescale = demux.outTimescale; // of the samples handed out
+    this.ticks = demux.timescale; // of the file
+    this.mul = this.timescale / this.ticks; // file ticks -> sample ticks
     this.iter = null;
     this.pending = null;
     this.done = false;
@@ -688,7 +704,7 @@ class MkvCursor {
   }
 
   seek(seconds) {
-    const ticks = Math.max(0, seconds * this.timescale);
+    const ticks = Math.max(0, seconds * this.ticks);
     const video = this.d.tracks.find((t) => t.type === 'video');
     const pos = this.d.clusterFor(ticks, video ? video.number : null);
     if (this.iter) this.iter.return?.();
@@ -746,10 +762,12 @@ class MkvCursor {
     const fd = this.d.frameDuration(this.t);
     // A later GOP can need a deeper delay than the earlier ones did. Shifting it back by the extra amount would
     // overlap the decode times already appended, so keep them increasing (and never after the frame's own pts).
+    // (Open GOP: leading frames may even present before the previous GOP's last decode time. Decode times must
+    // still increase, so such a frame decodes one tick after the previous one.)
     let last = this.lastDts;
     for (let i = 0; i < frames.length; i++) {
       let dts = sorted[i] - delay;
-      if (last !== null && dts <= last) dts = Math.min(frames[i].pts, last + 1);
+      if (last !== null && dts <= last) dts = last + 1;
       frames[i].dts = dts;
       last = dts;
     }
@@ -757,12 +775,12 @@ class MkvCursor {
     for (let i = 0; i < frames.length; i++) {
       frames[i].duration = i + 1 < frames.length ? frames[i + 1].dts - frames[i].dts : fd;
     }
-    return { samples: frames, timescale: this.timescale };
+    return { samples: this._scaled(frames), timescale: this.timescale };
   }
 
   async _nextAudio() {
     const out = [];
-    const span = 3 * this.timescale;
+    const span = 3 * this.ticks;
     for (;;) {
       const b = await this._nextBlock();
       if (!b) {
@@ -786,7 +804,18 @@ class MkvCursor {
       else out[i].duration = this.d.frameDuration(this.t, out[i].data);
       if (out[i].duration <= 0) out[i].duration = this.d.frameDuration(this.t, out[i].data);
     }
-    return { samples: out, timescale: this.timescale };
+    return { samples: this._scaled(out), timescale: this.timescale };
+  }
+
+  /** Samples in file ticks -> in the ticks handed out (the same, unless the file's timescale is not a whole number). */
+  _scaled(samples) {
+    if (this.mul === 1) return samples;
+    for (const s of samples) {
+      s.pts *= this.mul;
+      s.dts *= this.mul;
+      s.duration *= this.mul;
+    }
+    return samples;
   }
 }
 

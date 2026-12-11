@@ -1,7 +1,7 @@
 // Unit tests for the browser-side subtitle parsers and fMP4 writer (pure functions).
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { parseSrt, parseVtt, parseAss, normalizeEmbeddedCue, activeCues, cueToVtt, closeGaps, NativeCaptions, decodeSubtitleBytes } from '../public/assets/js/player/subtitles.js';
+import { parseSrt, parseVtt, parseAss, normalizeEmbeddedCue, activeCues, cueToVtt, closeGaps, NativeCaptions, decodeSubtitleBytes, renderMarkup } from '../public/assets/js/player/subtitles.js';
 import { fragment, initSegment } from '../public/assets/js/player/fmp4.js';
 import { avcCodecString, aacCodecString, makeAsc, mp4TrackFromMatroska, dOpsFromOpusHead } from '../public/assets/js/player/codecs.js';
 
@@ -121,7 +121,7 @@ test('MKV blocks(): truncated or corrupt laced blocks are skipped, not turned in
 test('MKV video: decode times keep increasing when a later GOP needs a deeper reorder delay', async () => {
   const { MkvDemuxer } = await import('../public/assets/js/player/mkv.js');
   const t = { id: 1, number: 1, type: 'video' };
-  const demux = { tracks: [t], timescale: 1000, reorderDelay: new Map(), frameDuration: () => 10 };
+  const demux = { tracks: [t], timescale: 1000, outTimescale: 1000, reorderDelay: new Map(), frameDuration: () => 10 };
   const cur = MkvDemuxer.prototype.createCursor.call(demux, 1);
   const blk = (pts, key = false) => ({ track: 1, pts, key, frames: [new Uint8Array([pts & 0xff])] });
   // GOP 1 has no B-frames; GOP 2 (in decode order I P B B) does.
@@ -133,6 +133,72 @@ test('MKV video: decode times keep increasing when a later GOP needs a deeper re
   assert.strictEqual(all.length, 7);
   for (let i = 1; i < all.length; i++) assert(all[i].dts > all[i - 1].dts, `dts ${all[i].dts} after ${all[i - 1].dts}`);
   for (const f of all) assert(f.dts <= f.pts, `dts ${f.dts} <= pts ${f.pts}`);
+});
+
+/** A cursor over hand-made blocks of one track (no file). */
+async function mkvSamples(type, blocks, { timescale = 1000, outTimescale = timescale, frameDuration = () => 10 } = {}) {
+  const { MkvDemuxer } = await import('../public/assets/js/player/mkv.js');
+  const t = { id: 1, number: 1, type };
+  const demux = { tracks: [t], timescale, outTimescale, reorderDelay: new Map(), frameDuration };
+  const cur = MkvDemuxer.prototype.createCursor.call(demux, 1);
+  cur.iter = (function* () { yield* blocks; })();
+  const all = [];
+  let scale;
+  for (let s; (s = await cur.next());) {
+    all.push(...s.samples);
+    scale = s.timescale;
+  }
+  return { all, scale };
+}
+
+test('MKV video: an open GOP whose leading frames present before the previous decode time still decodes in order', async () => {
+  const blk = (pts, key = false) => ({ track: 1, pts, key, frames: [new Uint8Array([1])] });
+  const { all } = await mkvSamples('video', [blk(0, true), blk(10), blk(20), blk(30), blk(40, true), blk(25), blk(35)]);
+  for (let i = 1; i < all.length; i++) assert(all[i].dts > all[i - 1].dts, `dts ${all.map((f) => f.dts)}`);
+});
+
+test('MKV: a TimecodeScale that gives no whole number of ticks per second is handed out in microseconds', async () => {
+  // TimecodeScale 3 ms: 333.33 ticks per second; a frame every 2 ticks (6 ms)
+  const blk = (pts, key = false) => ({ track: 1, pts, key, frames: [new Uint8Array([1])] });
+  const { all, scale } = await mkvSamples('video', [blk(0, true), blk(2), blk(4)], { timescale: 1e9 / 3e6, outTimescale: 1e6, frameDuration: () => 2 });
+  assert.strictEqual(scale, 1e6);
+  assert.deepStrictEqual(all.map((f) => Math.round(f.pts)), [0, 6000, 12000]);
+  assert.deepStrictEqual(all.map((f) => Math.round(f.duration)), [6000, 6000, 6000]);
+});
+
+test('fMP4: fractional sample times are rounded as times, so laced audio does not drift', async () => {
+  const { fragment } = await import('../public/assets/js/player/fmp4.js');
+  const d = 1024 / 48; // 21.33 ms per AAC frame, in a 1000/s timescale
+  const samples = Array.from({ length: 300 }, (_, i) => ({ dts: i * d, pts: i * d, duration: d, key: true, data: new Uint8Array(1) }));
+  const f = fragment(1, samples);
+  const dv = new DataView(f.buffer, f.byteOffset);
+  // moof(8) mfhd(16) traf(8) tfhd(16) tfdt(20) trun header(20): then 16 bytes per sample
+  let o = 8 + 16 + 8 + 16 + 20 + 20;
+  let total = 0;
+  for (let i = 0; i < samples.length; i++, o += 16) total += dv.getUint32(o);
+  assert.strictEqual(total, Math.round(300 * d), 'the durations add up to the real length (6400 ms), not 300 x 21');
+});
+
+test('AAC config: eight channels (7.1) are channel configuration 7, not the reserved 8', () => {
+  const asc = makeAsc(48000, 8);
+  assert.strictEqual((asc[1] >> 3) & 0xf, 7);
+  assert.strictEqual((makeAsc(48000, 6)[1] >> 3) & 0xf, 6);
+  assert.strictEqual((makeAsc(48000, 2)[1] >> 3) & 0xf, 2);
+});
+
+test('MKV: a child element that claims more bytes than its parent holds is cut, not read past', async () => {
+  const { MkvDemuxer } = await import('../public/assets/js/player/mkv.js');
+  const INFO = 0x1549a966;
+  const d = Object.create(MkvDemuxer.prototype);
+  d.timecodeScale = 1000000;
+  // Info { TimecodeScale = 1000000 (3 bytes), Duration: claims 8 bytes, 3 are there }
+  const info = new Uint8Array([0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40, 0x44, 0x89, 0x88, 1, 2, 3]);
+  d._handleTop({ id: INFO, data: info }, new Map());
+  assert.strictEqual(d.timecodeScale, 1000000);
+  assert.strictEqual(d.duration, 0, 'no duration rather than a RangeError or garbage');
+  // a TimecodeScale cut short reads as missing (the default), not as NaN
+  d._handleTop({ id: INFO, data: new Uint8Array([0x2a, 0xd7, 0xb1, 0x84, 0x0f, 0x42]) }, new Map());
+  assert.strictEqual(d.timecodeScale, 1000000);
 });
 
 // ---- Sizes from the file are not trusted --------------------------------------------------------------------------
@@ -295,16 +361,64 @@ test('MP4: the video sample entry gets data reference 1 (a MOV file may carry an
   assert.match(d2.tracks[0].unsupported, /video codec/);
 });
 
-test('closeGaps: a guessed 4 s end is trimmed to the next cue even when floating point does not give exactly 4', () => {
-  let t = 1000;
-  while (t + 4 - t === 4) t += 0.001; // a start for which start + 4 - start is not exactly 4
-  assert.notStrictEqual(t + 4 - t, 4);
-  const s = { cues: [{ start: t, end: t + 4 }, { start: t + 1, end: t + 2 }] };
+test('closeGaps: only a guessed end is trimmed, to the next cue that starts later', () => {
+  const s = { cues: [{ start: 10, end: 14, guessed: true }, { start: 11, end: 12 }] };
   closeGaps(s);
-  assert.strictEqual(s.cues[0].end, t + 1);
-  const explicit = { cues: [{ start: 0, end: 5 }, { start: 1, end: 2 }] }; // a real 5 s duration is left alone
-  closeGaps(explicit);
-  assert.strictEqual(explicit.cues[0].end, 5);
+  assert.strictEqual(s.cues[0].end, 11);
+  const real = { cues: [{ start: 0, end: 4 }, { start: 1, end: 2 }] }; // a cue that really lasts 4 s is left alone
+  closeGaps(real);
+  assert.strictEqual(real.cues[0].end, 4);
+  // two lines of one moment start together: neither is cut to nothing, both end when the next moment starts
+  const together = { cues: [{ start: 5, end: 9, guessed: true }, { start: 5, end: 9, guessed: true }, { start: 7, end: 8 }] };
+  closeGaps(together);
+  assert.deepStrictEqual(together.cues.map((c) => c.end), [7, 7, 8]);
+  // the flag comes from the MKV demuxer (no BlockDuration) through normalizeEmbeddedCue
+  assert.strictEqual(normalizeEmbeddedCue('srt', { start: 1, end: 5, raw: 'x', guessed: true }).guessed, true);
+  assert.strictEqual('guessed' in normalizeEmbeddedCue('srt', { start: 1, end: 5, raw: 'x' }), false);
+  assert.strictEqual(normalizeEmbeddedCue('ass-block', { start: 1, end: 5, raw: '0,0,Default,,0,0,0,,Hi', guessed: true }).guessed, true);
+});
+
+test('WebVTT: NOTE, STYLE and REGION blocks are not cues, even with "-->" in them', () => {
+  const vtt = 'WEBVTT\n\nNOTE timing 00:00:01.000 --> 00:00:02.000 was fixed\n\nSTYLE\n::cue { color: red } /* --> */\n\n00:00:03.000 --> 00:00:04.000\nReal\n';
+  assert.deepStrictEqual(parseVtt(vtt).map((c) => c.text), ['Real']);
+});
+
+test('an escaped tag in subtitle text stays text: &lt;i&gt; is not italics', () => {
+  const [c] = parseSrt('1\n00:00:01,000 --> 00:00:02,000\n&lt;i&gt;literal&lt;/i&gt; and <i>real</i>\n');
+  assert.doesNotMatch(c.text, /<i>literal/);
+  assert.match(c.text, /<i>real<\/i>/);
+  assert.strictEqual(cueToVtt(c.text), '&lt;i&gt;literal&lt;/i&gt; and <i>real</i>');
+});
+
+test('activeCues: a long cue is found under any number of short ones', () => {
+  const cues = [{ start: 0, end: 100, text: 'sign' }];
+  for (let i = 0; i < 200; i++) cues.push({ start: 1 + i * 0.4, end: 1.3 + i * 0.4, text: 'line ' + i });
+  const act = activeCues(cues, 70.0);
+  assert.deepStrictEqual(act.map((c) => c.text), ['sign', 'line 172']);
+  assert.deepStrictEqual(activeCues(cues, 101).map((c) => c.text), [], 'and gone after its end');
+});
+
+/** Just enough DOM for renderMarkup(). */
+function fakeDom() {
+  const el = (tag) => ({ tagName: tag.toUpperCase(), children: [], appendChild(c) { this.children.push(c); return c; } });
+  return { createElement: el, createTextNode: (t) => ({ text: t }) };
+}
+const depth = (n) => 1 + Math.max(0, ...(n.children || []).map(depth));
+const show = (n) => (n.text !== undefined ? n.text : n.tagName === 'BR' ? '\n' : `<${n.tagName.toLowerCase()}>${n.children.map(show).join('')}</${n.tagName.toLowerCase()}>`);
+
+test('renderMarkup: thousands of opening tags do not nest thousands deep; overlapping tags close', () => {
+  const had = globalThis.document;
+  globalThis.document = fakeDom();
+  try {
+    const root = document.createElement('span');
+    renderMarkup('<i>'.repeat(1300) + 'deep' + '</i>'.repeat(1300), root);
+    assert(depth(root) <= 5, `depth ${depth(root)}`);
+    const r2 = document.createElement('span');
+    renderMarkup('<i><b>x</i></b>y\n<u>z</u>', r2);
+    assert.strictEqual(r2.children.map(show).join(''), '<i><b>x</b></i>y\n<u>z</u>', 'y is plain again');
+  } finally {
+    globalThis.document = had;
+  }
 });
 
 test('codec records too short for their codec string are not turned into garbage', () => {
@@ -368,6 +482,13 @@ test('NativeCaptions: the caption track shows in iPhone full screen (the system 
     assert.strictEqual(nc.track.mode, 'showing');
     video.dispatchEvent(new Event('webkitendfullscreen'));
     assert.strictEqual(nc.track.mode, 'hidden');
+    // The browser disabled the track (its own captions menu): a disabled track lists no cues, so the old ones
+    // must not survive the next rebuild.
+    nc.track.mode = 'disabled';
+    const real = nc.track.cues;
+    Object.defineProperty(nc.track, 'cues', { get() { return this.mode === 'disabled' ? null : real; } });
+    nc.set([{ start: 5, end: 6, text: 'New' }], 0, true);
+    assert.deepStrictEqual(real.map((c) => c.text), ['New']);
   } finally {
     if (!hadDocument) delete globalThis.document;
     if (!hadCue) delete globalThis.VTTCue;
