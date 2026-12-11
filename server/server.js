@@ -658,15 +658,33 @@ const passwordChecks = new Gate(2, 32);
 const adminSessions = new Map(); // token -> expiry
 const MAX_ADMIN_SESSIONS = 256;
 
-function adminAuthed(req) {
-  const token = parseCookies(req).te_admin;
-  if (!token) return false;
-  const exp = adminSessions.get(token);
-  if (!exp || exp < Date.now()) {
-    adminSessions.delete(token);
-    return false;
+/**
+ * Every value of cookie `name` the request carries. A browser can hold two of the same name for different paths (an
+ * older version set te_admin for the whole site, this one for /api/admin only) and sends both, the longer path first.
+ */
+function cookieValues(req, name) {
+  const out = [];
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0 || part.slice(0, i).trim() !== name) continue;
+    try {
+      out.push(decodeURIComponent(part.slice(i + 1).trim()));
+    } catch {
+      /* not ours */
+    }
   }
-  return true;
+  return out;
+}
+
+function adminAuthed(req) {
+  let ok = false;
+  for (const token of cookieValues(req, 'te_admin')) {
+    if (!token) continue;
+    const exp = adminSessions.get(token);
+    if (exp && exp >= Date.now()) ok = true;
+    else adminSessions.delete(token);
+  }
+  return ok;
 }
 
 function safeEqual(a, b) {
@@ -1060,13 +1078,15 @@ async function handleApi(req, res, url) {
     while (adminSessions.size >= MAX_ADMIN_SESSIONS) adminSessions.delete(adminSessions.keys().next().value);
     adminSessions.set(token, Date.now() + ADMIN_SESSION_MS);
     // Only the admin API needs it: no other request of the site carries it.
-    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${isHttps(req) ? '; Secure' : ''}`;
-    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+    const secure = isHttps(req) ? '; Secure' : '';
+    const cookie = `te_admin=${token}; HttpOnly; SameSite=Strict; Path=/api/admin; Max-Age=${ADMIN_SESSION_MS / 1000}${secure}`;
+    // An older version's cookie for the whole site goes: it would only be sent along for nothing.
+    return sendJson(res, 200, { ok: true }, { 'Set-Cookie': [cookie, `te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secure}`] });
   }
 
   if (action === 'logout' && req.method === 'POST') {
     req.resume(); // the body is not needed
-    adminSessions.delete(parseCookies(req).te_admin);
+    for (const token of cookieValues(req, 'te_admin')) adminSessions.delete(token);
     const secure = isHttps(req) ? '; Secure' : '';
     return sendJson(res, 200, { ok: true }, {
       // Also the cookie of an older version, which was set for the whole site.

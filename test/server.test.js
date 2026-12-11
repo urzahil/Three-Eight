@@ -2293,6 +2293,11 @@ test('admin logout behind a TLS proxy clears a Secure cookie and ends the sessio
   assert.match(login.headers.get('set-cookie'), /; Path=\/api\/admin;/, 'sent only to the admin API');
   const ck = login.headers.get('set-cookie').split(';')[0];
   assert.strictEqual((await fetch(s.base + '/api/admin/rooms', { headers: { cookie: ck } })).status, 200);
+  assert.deepEqual(login.headers.getSetCookie().slice(1), ['te_admin=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure'], 'an older site-wide cookie is cleared');
+  // A browser that still holds an older version's site-wide cookie (a session from before a restart) sends both, the
+  // longer path first: the new one counts.
+  assert.strictEqual((await fetch(s.base + '/api/admin/rooms', { headers: { cookie: `${ck}; te_admin=stale-old-session` } })).status, 200);
+  assert.strictEqual((await fetch(s.base + '/api/admin/rooms', { headers: { cookie: `te_admin=stale-old-session; ${ck}` } })).status, 200);
   const out = await fetch(s.base + '/api/admin/logout', { method: 'POST', headers: { ...tls, cookie: ck }, body: '{}' });
   assert.strictEqual(out.status, 200);
   assert.deepEqual(out.headers.getSetCookie(), [

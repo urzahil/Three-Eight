@@ -218,9 +218,9 @@
   </main>
 
   <!-- Dialogs -->
-  <dialog id="movie-dialog" class="dialog">
+  <dialog id="movie-dialog" class="dialog" aria-labelledby="movie-dialog-title" aria-describedby="movie-dialog-text">
     <form method="dialog" class="stack">
-      <h2>Watch together</h2>
+      <h2 id="movie-dialog-title">Watch together</h2>
       <p id="movie-dialog-text" class="muted">Choose a movie file on your device. Friends who don’t have it can stream it from your copy.</p>
       <section id="drive-section" class="drive" aria-labelledby="drive-title" hidden>
         <div class="drive-head">
@@ -239,9 +239,9 @@
     </form>
   </dialog>
 
-  <dialog id="mismatch-dialog" class="dialog">
+  <dialog id="mismatch-dialog" class="dialog" aria-labelledby="mismatch-title" aria-describedby="mismatch-text">
     <form method="dialog" class="stack">
-      <h2>Different file</h2>
+      <h2 id="mismatch-title">Different file</h2>
       <p id="mismatch-text" class="muted"></p>
       <button class="btn primary" value="mine">Use it just for me (same movie)</button>
       <button class="btn" value="room">Switch everyone to this file</button>
