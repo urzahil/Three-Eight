@@ -177,5 +177,6 @@ export class Pip {
     btn.classList.toggle('active', active);
     setIcon(btn, active ? 'pip-exit' : 'pip');
     btn.title = active ? (pipState.window ? 'Return to page (p)' : 'Exit picture-in-picture (p)') : 'Picture-in-picture (p)';
+    this._refreshRoomPipButton();
   }
 }

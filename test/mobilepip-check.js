@@ -1,5 +1,6 @@
-// Automatic picture-in-picture on phones (Chromium, with a phone's pointer emulated): leaving the browser floats the
-// person speaking, or the movie when one is loaded; computers get none of it.
+// Picture-in-picture of the room on phones (Chromium, with a phone's pointer emulated): the Float button, and leaving
+// the browser where the browser offers it, float the person speaking, or the movie when one is loaded; computers get
+// none of it.
 // Usage: node test/mobilepip-check.js   (server on BASE, default http://localhost:4567, ADMIN_PASSWORD=test-admin-password)
 const { chromium } = require('playwright');
 const path = require('path');
@@ -90,19 +91,22 @@ const canvasStats = (page) => page.evaluate(() => {
 
   console.log('--- a computer gets no automatic PiP');
   assert.strictEqual(await bob.evaluate(() => room.mobilePip), false);
+  assert.strictEqual(await bob.isVisible('#t-pip'), false, 'no Float button on a computer');
   assert.strictEqual(await bob.evaluate(() => document.querySelectorAll('[autopictureinpicture]').length), 0);
 
   console.log('--- a phone: Bob (the only other person) is the one to float');
   assert.strictEqual(await alice.evaluate(() => room.mobilePip), true);
+  assert.strictEqual(await alice.isVisible('#t-pip'), true, 'Float button on a phone');
   assert(await alice.evaluate(() => typeof window.__pipHandler === 'function'), 'handler given to Media Session');
   const bobId = await bob.evaluate(() => room.id);
   await waitFor(alice, (id) => room._speakerState.id === id && room.tiles.get(id).video.readyState >= 2, bobId);
   await waitFor(alice, (id) => room.tiles.get(id).video.hasAttribute('autopictureinpicture'), bobId);
   assert.strictEqual(await alice.evaluate(() => document.querySelectorAll('[autopictureinpicture]').length), 1);
 
-  await leaveBrowser(alice);
+  await alice.click('#t-pip');
   await waitFor(alice, () => !!room.roomPip && document.pictureInPictureElement === room.roomPip.proxy, null, 8000);
-  await waitFor(alice, () => document.getElementById('m-pip').classList.contains('active'));
+  await waitFor(alice, () => document.getElementById('t-pip').classList.contains('active'));
+  assert.strictEqual(await alice.evaluate(() => document.querySelector('#t-pip use').getAttribute('href')), '#i-pip-exit');
   const cam = await canvasStats(alice);
   console.log('camera in PiP:', cam);
   assert(cam.lit > 0.2, 'the canvas shows Bob\'s camera');
@@ -130,11 +134,23 @@ const canvasStats = (page) => page.evaluate(() => {
   await waitFor(alice, () => room.sync.state.paused, null, 5000);
   console.log('PiP pause paused the room');
 
-  console.log('--- the PiP button closes it; leaving again opens it again');
-  await alice.evaluate(() => room.togglePip());
+  console.log('--- the Float button closes it; the browser asking (automatic PiP) opens it again');
+  await alice.click('#t-pip');
   await waitFor(alice, () => !room.roomPip && !document.pictureInPictureElement);
   assert.strictEqual(await alice.evaluate(() => document.querySelectorAll('body > video[aria-hidden]').length), 0, 'proxy removed');
+  assert.strictEqual(await alice.evaluate(() => document.getElementById('t-pip').classList.contains('active')), false);
   await leaveBrowser(alice);
+  await waitFor(alice, () => !!room.roomPip && document.pictureInPictureElement === room.roomPip.proxy, null, 8000);
+
+  console.log('--- the movie\'s own PiP is open: Float closes it');
+  await alice.evaluate(() => room.togglePip()); // closes the room's PiP (opened by the browser)
+  await waitFor(alice, () => !room.roomPip && !document.pictureInPictureElement);
+  await alice.evaluate(() => document.getElementById('movie').requestPictureInPicture()).catch(() => {});
+  if (await alice.evaluate(() => !!document.pictureInPictureElement)) {
+    await alice.click('#t-pip');
+    await waitFor(alice, () => !document.pictureInPictureElement && !room.roomPip);
+  }
+  await alice.click('#t-pip');
   await waitFor(alice, () => !!room.roomPip && document.pictureInPictureElement === room.roomPip.proxy, null, 8000);
 
   console.log('--- leaving the room closes it');

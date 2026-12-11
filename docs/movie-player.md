@@ -69,12 +69,12 @@ Media keys and supported system PiP controls use the Media Session API and contr
 
 ### On phones and tablets
 
-On a touch-only device, leaving the browser while in a room can put the room in picture-in-picture by itself: the movie (with subtitles) when you have one loaded, otherwise the camera of the person speaking. It stays on the last speaker during silence, ignores short sounds, and shows the person's initials when their camera is off; your own camera is never shown. If a movie is loaded or closed while it floats, the window switches without closing. The PiP button closes it. Computers are unchanged.
+On a touch-only device the toolbar has a **Float** button. It puts the room in picture-in-picture: the movie (with subtitles) when you have one loaded, otherwise the camera of the person speaking. Tap it, then switch to another app. It stays on the last speaker during silence, ignores short sounds, and shows the person's initials when their camera is off; your own camera is never shown. If a movie is loaded or closed while it floats, the window switches without closing. Tap Float again, or close the window, to stop it. Computers are unchanged.
 
-This depends on the browser:
-- **Chrome (Android):** uses Chrome's automatic picture-in-picture (the Media Session `enterpictureinpicture` action). Chrome decides when to offer it, and it can be turned off in the site's settings.
+Phone browsers open picture-in-picture only from a tap, so the button is the way that works everywhere. Where the browser offers it, the same window also opens by itself when you leave the browser:
+- **Chrome (Android):** not automatic for a page like this one (Chrome on Android floats a video by itself only from full screen). Use Float. The page still offers Chrome's automatic picture-in-picture (the Media Session `enterpictureinpicture` action), in case a later version supports it.
 - **Safari (iPhone, iPad):** the movie, or the speaker's camera, is marked with `autopictureinpicture`; whether Safari floats it on its own depends on the iOS version. A movie in the iPhone's full-screen player floats when you leave, as before.
-- **Firefox (Android):** not available.
+- **Firefox (Android):** not automatic.
 
 Phones usually stop your camera while the browser is in the background, so the others may see it freeze until you come back.
 

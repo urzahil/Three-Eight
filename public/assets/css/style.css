@@ -360,7 +360,7 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
 @media (max-width: 760px) {
   .topbar { padding: 6px 12px; min-height: 46px; }
   .toolbar { gap: 2px; padding-left: 6px; padding-right: 6px; }
-  .tool { min-width: 46px; padding: 6px 4px; } /* seven buttons on one row on a 360px phone */
+  .tool { min-width: 40px; padding: 6px 3px; } /* eight buttons on one row on a 360px phone */
   .tool span { display: none; }
   .main { padding: 6px; gap: 6px; }
   .main.watching { flex-direction: column; }

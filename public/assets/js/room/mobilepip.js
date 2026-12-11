@@ -1,14 +1,16 @@
-// Automatic picture-in-picture on phones and tablets: leaving the browser while in a room floats the movie when one
-// is loaded, otherwise the camera of the person speaking. Computers keep the PiP button only (room/pip.js).
+// Picture-in-picture of the room on phones and tablets: the movie when one is loaded, otherwise the camera of the
+// person speaking. Computers keep the movie's PiP button only (room/pip.js).
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 //
-// Chrome asks the page through the Media Session 'enterpictureinpicture' action when the user leaves the tab; the
-// picture is then a canvas (see player/compactpip.js) that switches between the movie and the speaker without
-// closing. Safari has no such action: there the `autopictureinpicture` attribute marks the element that may float
-// (the movie, or the speaker's own tile).
+// The toolbar's Float button opens it: a phone browser opens PiP only from a tap (Chrome on Android does not offer
+// automatic PiP to a page whose video is not in full screen). The picture is a canvas (see player/compactpip.js) that
+// switches between the movie and the speaker without closing.
+// Where the browser offers it, it also opens by itself when the user leaves: Chrome asks through the Media Session
+// 'enterpictureinpicture' action, and on Safari the `autopictureinpicture` attribute marks the element that may
+// float (the movie, or the speaker's own tile).
 
 import { CompactPip } from '../player/compactpip.js';
-import { store, initials, colorFor } from './util.js';
+import { $, store, toast, setIcon, initials, colorFor } from './util.js';
 
 const TICK_MS = 250;
 const HOLD_MS = 1500; // the speaker shown stays this long after they stop, before someone else who talks takes over
@@ -57,7 +59,9 @@ export function pickSpeaker(state, people, now) {
 export class MobilePip {
   _initMobilePip() {
     this.mobilePip = wantsMobilePip();
+    $('t-pip').hidden = !this.mobilePip;
     if (!this.mobilePip) return;
+    $('t-pip').onclick = () => this.toggleRoomPip();
     this.roomPip = null;
     this._speakerState = { id: null, lastSpoke: new Map(), talkStart: new Map() };
     this._autoPipEl = null;
@@ -91,8 +95,19 @@ export class MobilePip {
     }
   }
 
-  /** Called by the browser (Media Session) when the user leaves the tab, which allows opening PiP from here. */
-  async _openRoomPip() {
+  /** The Float button. Must run inside the tap: the browser opens PiP only then. */
+  toggleRoomPip() {
+    if (this.roomPip) return this._closeRoomPip();
+    // The movie's own PiP (its button in the movie controls) is open: the Float button closes it too.
+    if (document.pictureInPictureElement) return document.exitPictureInPicture().catch(() => {});
+    return this._openRoomPip({ tapped: true });
+  }
+
+  /**
+   * Opens the room's PiP. Called from the Float button, or by the browser (Media Session) when the user leaves the
+   * tab, which also allows opening PiP from here.
+   */
+  async _openRoomPip({ tapped = false } = {}) {
     if (this.left || this.roomPip || this.compactPip || document.pictureInPictureElement) return;
     this._tickMobilePip();
     const pip = new CompactPip(this.player, {
@@ -117,9 +132,20 @@ export class MobilePip {
     } catch (err) {
       console.warn('Could not open picture-in-picture', err);
       pip.close();
+      if (tapped) toast('Picture-in-picture is not available here.', 'warn');
       return;
     }
     this._refreshPip();
+  }
+
+  /** The Float button shows whether the room's PiP is open. Called by _refreshPip. */
+  _refreshRoomPipButton() {
+    const btn = this.mobilePip && $('t-pip');
+    if (!btn) return;
+    const on = !!this.roomPip && document.pictureInPictureElement === this.roomPip.proxy;
+    btn.classList.toggle('active', on);
+    setIcon(btn, on ? 'pip-exit' : 'pip');
+    btn.title = on ? 'Close the small window' : 'Float the movie, or the person speaking, in a small window';
   }
 
   _closeRoomPip() {
