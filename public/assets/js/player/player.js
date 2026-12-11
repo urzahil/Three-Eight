@@ -135,8 +135,9 @@ export class MoviePlayer extends EventTarget {
     } catch (err) {
       console.warn('Subtitle render failed', err);
     }
-    if (!this.renderer.cues.length || (this.video.paused && !this.video.seeking)) return;
     const win = this.overlay.ownerDocument.defaultView;
+    this._renderWin = win; // the window the loop follows (the floating window while the movie is in it)
+    if (!this.renderer.cues.length || (this.video.paused && !this.video.seeking)) return;
     if (win && typeof win.requestAnimationFrame === 'function' && win.document.visibilityState === 'visible') {
       this._rafWin = win;
       this._raf = win.requestAnimationFrame(run);

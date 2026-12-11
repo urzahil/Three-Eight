@@ -1060,10 +1060,10 @@ export class Swarm extends EventTarget {
           this.fails.delete(id);
           this.busyRuns.delete(id);
         } else {
-          const marked = !silent && !sig.aborted;
-          if (marked) this._markBad(id, hard);
+          if (!silent && !sig.aborted) this._markBad(id, hard);
           if (this._usable(id)) this.mesh.sendFilm(id, encodeFrame({ type: T.CANCEL, req, key: kid, piece: p }), `c${req}`, URGENT);
-          if (marked) this._failOver(film, id);
+          // It said it cannot serve this film: the other pieces asked of it will not come either.
+          if (hard && !sig.aborted) this._failOver(film, id);
         }
         resolve(data);
       };
@@ -1076,12 +1076,13 @@ export class Swarm extends EventTarget {
   }
 
   /**
-   * Peer `id` was just skipped: the other wants it has not started answering are given up at once, so their pieces are
-   * asked elsewhere now rather than after their own timeouts. Each counts as the failure its timeout would have been
-   * (an only holder is still left alone after `soleTries` of them, as before).
+   * Peer `id` refused for good (it stopped sharing, or is busy every time): the other wants it has not started
+   * answering are given up at once, so their pieces are asked elsewhere now rather than after their own timeouts.
+   * Not after a timeout: a friend that relays may still be fetching those pieces from the server, and cancelling them
+   * would throw that work away (and leave the others to fetch the same pieces again).
    */
   _failOver(film, id) {
-    for (const other of [...film.acqs.values()]) if (other.peerId === id && other.got === 0) other.finish(null);
+    for (const other of [...film.acqs.values()]) if (other.peerId === id && other.got === 0) other.finish(null, true);
   }
 
   /**

@@ -1600,37 +1600,28 @@ test('a server piece whose Content-Range is not the range asked for is refused, 
   net.closeAll();
 });
 
-test('a friend skipped for one piece gives up its other unanswered wants at once, so they are asked elsewhere', async () => {
+test('a friend that denies one piece as unavailable gives up its other unanswered wants at once', async () => {
   const net = new Net();
   const data = makeData(2 * P);
-  // Piece 0 trickles in too slowly (it must be whole within 400 + 200 ms); piece 1 waits behind it, re-armed by each
-  // frame of piece 0, so on its own it would time out only 400 ms after the last one.
-  const me = net.node('me', { firstByteMs: 400, minRate: P / 0.2 });
+  const me = net.node('me', { firstByteMs: 5000 }); // the other want would otherwise wait 5 s for its first byte
   const wants = [];
-  const cancels = [];
   const holder = new EventTarget();
   holder.addEventListener('film', (e) => {
     const f = decodeFrame(e.detail.data);
     if (f?.type === T.WANT) wants.push(f);
-    if (f?.type === T.CANCEL) cancels.push({ piece: f.piece, at: Date.now() });
   });
   net.nodes.set('h', { mesh: holder, swarm: { destroy() {} } });
   me.mesh.peers.set('h', { id: 'h', filmOpen: true });
   const rf = peerFile(me.swarm, data);
   rf.swarm.activate();
   me.swarm.have.set('h', { key: keyOf(data), local: true, ranges: [[0, 1]], via: 'file' });
-  read(rf, 0, 2 * P).catch(() => {});
+  const t0 = Date.now();
+  const reading = read(rf, 0, 2 * P);
   while (wants.length < 2) await sleep(5);
   const w0 = wants.find((w) => w.piece === 0);
-  let off = 0;
-  while (!cancels.length && off < P) {
-    net.film('h', 'me', encodeFrame({ type: T.DATA, req: w0.req, key: w0.key, piece: 0, offset: off, payload: data.subarray(off, off + 1024) }));
-    off += 1024;
-    await sleep(40);
-  }
-  await until(() => cancels.length >= 2, 300);
-  assert.deepEqual(cancels.slice(0, 2).map((c) => c.piece).sort(), [0, 1], 'both wants are cancelled');
-  assert(Math.abs(cancels[1].at - cancels[0].at) < 50, `piece 1 gave up with piece 0, not ${cancels[1].at - cancels[0].at} ms later`);
-  assert.equal(me.swarm.stats.skipped, 2, 'each want counts as the failure its timeout would have been');
+  net.film('h', 'me', encodeFrame({ type: T.DENY, req: w0.req, key: w0.key, piece: 0, flags: DENIED.UNAVAILABLE }));
+  await assert.rejects(reading, /Could not get this part/, 'the only holder stopped sharing');
+  assert(Date.now() - t0 < 1000, `failed at once, not after the other want's timeout: ${Date.now() - t0} ms`);
+  assert.ok(me.mesh.out(T.CANCEL).some((x) => x.to === 'h' && x.f.piece === 1), 'the want for piece 1 was cancelled too');
   net.closeAll();
 });
