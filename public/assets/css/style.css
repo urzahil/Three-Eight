@@ -252,7 +252,8 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 .menu button small { color: var(--muted); margin-left: auto; padding-left: 8px; }
 
 /* ---- Picture-in-picture ---- */
-#m-pip.active { color: var(--accent); }
+#m-pip.active, #m-pip-cams.active { color: var(--accent); }
+#m-pip:disabled, #m-pip-cams:disabled { opacity: 0.4; cursor: default; background: transparent; }
 .pip-placeholder { flex: 1; display: grid; place-items: center; text-align: center; padding: 24px; background: var(--video-bg); border-radius: var(--tile-radius); }
 .pip-placeholder .stack { max-width: 460px; align-items: center; }
 /* Document PiP window: the movie box fills the whole window. */
@@ -262,6 +263,10 @@ button:focus-visible, .seek:focus-visible { outline: 2px solid var(--accent); ou
 .pip-window .vol input { width: 56px; }
 .pip-window .movie-controls { padding: 24px 8px 6px; }
 .pip-window .menu { min-width: 200px; max-height: calc(100vh - 100px); }
+/* The cameras' floating window: the grid fills it. In the page, the placeholder shows only when no movie is beside it. */
+.pip-window.cams-pip #grid { position: fixed; inset: 0; padding: 8px; gap: 8px; }
+.main.watching .cams-placeholder { display: none; }
+.room.cams-floating .cams-toggle { display: none !important; }
 /* Firefox's own PiP renders the caption track; keep it out of the page, where our overlay already draws it. */
 .native-cue-hidden #movie::cue { color: transparent; background: transparent; text-shadow: none; }
 

@@ -2,7 +2,7 @@
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
 import { watchLevel } from '../media.js';
-import { $, store, toast, icon, setIcon, colorFor, initials } from './util.js';
+import { $, store, toast, icon, setIcon, colorFor, initials, pipState } from './util.js';
 
 const PEER_VOLUME_NAMES = 100; // people whose volume (just for you) is remembered, by name
 const LONG_PRESS_MS = 500; // a touch held this long on a tile shows its volume control
@@ -289,7 +289,8 @@ export class Tiles {
   _layout() {
     const grid = $('grid');
     const n = this.tiles.size;
-    if ($('main').classList.contains('watching')) {
+    // Beside the movie the cameras are a column (CSS); in their floating window they are laid out like a call.
+    if ($('main').classList.contains('watching') && pipState.kind !== 'cams') {
       grid.style.removeProperty('--cols');
       return;
     }

@@ -432,6 +432,7 @@ class Room {
       /* ignore */
     }
     this.closePip();
+    this.closeCamsPip();
     this._stopMobilePip();
     if (keepDriveSession) {
       if (this.drive) this.drive.ended = true; // never set it again from here

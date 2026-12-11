@@ -609,7 +609,7 @@ export class Movie {
   }
 
   toggleFullscreen() {
-    if (pipState.window) return; // the floating window has no full screen
+    if (pipState.kind === 'movie') return; // the floating window has no full screen
     const el = document.documentElement;
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
     if (fsEl) {
