@@ -696,3 +696,23 @@ test('Mesh.rtcConfig asks for relay candidates only when relayOnly is set', () =
   mesh.relayOnly = true;
   assert.equal(mesh.rtcConfig().iceTransportPolicy, 'relay');
 });
+
+test('a duplicate answer (the offer was re-sent and answered twice) is dropped, not applied in stable', async (t) => {
+  installFakeRtc(t);
+  const mesh = new Mesh(new EventTarget(), 'a-a-a-a', []);
+  t.after(() => mesh.close());
+  const peer = mesh.addPeer('b-b-b-b', 'B');
+  const applied = [];
+  peer.pc.setRemoteDescription = async (d) => {
+    if (peer.pc.signalingState !== 'have-local-offer') throw Object.assign(new Error('Called in wrong state: stable'), { name: 'InvalidStateError' });
+    applied.push(d);
+    peer.pc.signalingState = 'stable';
+  };
+  const warn = t.mock.method(console, 'warn', () => {});
+  peer.pc.signalingState = 'have-local-offer';
+  const answer = { type: 'answer', sdp: 'v=0' };
+  await peer.handleSignal({ description: answer });
+  await peer.handleSignal({ description: answer });
+  assert.equal(applied.length, 1);
+  assert.equal(warn.mock.callCount(), 0);
+});

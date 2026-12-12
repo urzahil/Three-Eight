@@ -39,6 +39,13 @@ const MIN_REBUILD_MS = 1000;
 // The attempt counter decays: when the last rebuild of a peer is older than this, it starts from zero again.
 // Longer than the longest backoff delay (8000 * 2**3 = 64 s on the higher-id side), or that side would reset before the cap.
 const REBUILD_DECAY_MS = 5 * 60 * 1000;
+// Watchdog of a link that does not connect: ICE restarts WATCHDOG_FIRST_MS, then 4 s more each time up to
+// WATCHDOG_MAX_MS, after its start (8, 20, 36, 56, 76 and 96 s with these values); after MAX_ICE_RESTARTS, a rebuild.
+// Two phones on mobile data (both behind the carrier's NAT, both relayed) can take several restarts.
+const WATCHDOG_FIRST_MS = 8000;
+const WATCHDOG_STEP_MS = 4000;
+const WATCHDOG_MAX_MS = 20000;
+const MAX_ICE_RESTARTS = 6;
 // A local offer that is still unanswered after this long is considered lost (a normal answer takes a round trip).
 const OFFER_STALE_MS = 3000;
 // Offers from one peer that we take per OFFER_WINDOW_MS; more are ignored. A peer offers when the link is set up or
@@ -482,7 +489,7 @@ class Peer {
       this._watchdog = setTimeout(() => {
         this._watchdog = 0;
         if (this.closed || pc.connectionState === 'connected' || pc.connectionState === 'closed') return;
-        if (++this._attempts > 4) {
+        if (++this._attempts > MAX_ICE_RESTARTS) {
           // Never got the data channel open: ICE restarts did not help, a fresh connection may (rate-limited).
           if (!this.open && this.dc.readyState !== 'open') this.mesh._channelClosed(this);
           return;
@@ -501,7 +508,7 @@ class Peer {
           }
         }
         watchdog();
-      }, 8000 + this._attempts * 4000);
+      }, Math.min(WATCHDOG_FIRST_MS + this._attempts * WATCHDOG_STEP_MS, WATCHDOG_MAX_MS));
     };
     watchdog();
     this._rearmWatchdog = () => {
@@ -644,6 +651,10 @@ class Peer {
         const collision = d.type === 'offer' && !readyForOffer;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
+        // An answer is only valid while our offer waits for it. One that arrives otherwise is a duplicate (the watchdog
+        // re-sends an offer that looks lost, and both copies get answered) or late (the offer was rolled back): drop it,
+        // or setRemoteDescription throws InvalidStateError ("Called in wrong state: stable").
+        if (d.type === 'answer' && pc.signalingState !== 'have-local-offer') return;
         // From now on this is the connection of theirs we negotiate with: candidates of any other one are dropped.
         if (data.conn) this.remoteConn = data.conn;
         this.settingRemoteAnswer = d.type === 'answer';
