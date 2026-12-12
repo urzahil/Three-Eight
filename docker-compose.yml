@@ -95,12 +95,14 @@ services:
   #     # total covers about two full rooms; the bandwidth caps below are what protect this machine's connection.
   #     - --user-quota=48
   #     - --total-quota=800
-  #     # Bandwidth, in BYTES per second (each direction counted separately). A session is one relayed link between
-  #     # two friends (camera, screen and movie pieces): 2000000 = 16 Mbit/s, more than a 1080p film needs.
-  #     # bps-capacity is the total for all sessions: set it a little below what this machine's connection carries
-  #     # (12500000 = 100 Mbit/s), so leaked credentials cannot saturate it.
+  #     # Bandwidth of one relayed link between two friends (camera, screen and movie pieces), in BYTES per second
+  #     # (each direction counted separately): 2000000 = 16 Mbit/s, more than a 1080p film needs.
+  #     # No --bps-capacity: coturn reserves the full --max-bps of every relay from that total when the relay is
+  #     # created, used or not, and refuses the next one with error 486 once it is spent (12500000 allowed only 7
+  #     # relays on the whole server). Browsers ask for a relay on every TURN URL for every friend, even for links
+  #     # that end up direct, and a closed page's relays stay reserved for up to 10 minutes: friends who need TURN
+  #     # then get none. The quotas above bound the number of relays instead.
   #     - --max-bps=2000000
-  #     - --bps-capacity=12500000
 
 volumes:
   three-eight-data:
