@@ -26,16 +26,18 @@ const { WebSocketServer } = require('ws');
 const { RoomStore, RoomError, parseDriveFolder } = require('./store');
 const { limiterKeys, forwardedAddress } = require('./ip');
 const { GoogleDrive, DriveError, ID_RE: DRIVE_ID_RE, FOLDER, kindOf, loadServiceAccount, parseRange, MiB } = require('./drive');
-const { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles } = require('./config');
+const { ConfigError, intSetting, boolSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles } = require('./config');
 
 // Settings that are set but unusable stop the server (see config.js) rather than silently change its behaviour.
-let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE, TLS_SETTING;
+let PORT, MAX_ROOM_SIZE, TRUSTED_HOPS, DRIVE_CACHE_SETTING_MB, ADMIN_PASSWORD, ICE, ICE_LOG, TLS_SETTING;
 try {
   // Only one of TLS_CERT / TLS_KEY would quietly mean plain HTTP.
   TLS_SETTING = tlsFiles(process.env);
   ADMIN_PASSWORD = adminPassword(process.env);
   // STUN/TURN URLs and credentials: a malformed entry would make every browser refuse to set up any call.
   ICE = iceSettings(process.env);
+  // Members' browsers report how their calls connect (direct or through TURN), and the server logs it.
+  ICE_LOG = boolSetting(process.env, 'ICE_LOG');
   PORT = intSetting(process.env, 'PORT', 4567, 1, 65535);
   // Each person sends video to everyone else, so the mesh gets heavy well before this upper bound. The bound also keeps
   // the relay limits below sound (see RELAY_FAIR_BYTES).
@@ -225,6 +227,84 @@ function iceServers(memberId) {
     }
   }
   return servers;
+}
+
+// ---- ICE log (ICE_LOG=true) ---------------------------------------------------
+// Relayed media never passes through this server, so only the browsers know how a call connects. With ICE_LOG, the
+// welcome asks them to report each link's progress ('ice-log' messages) and the server writes one line per report.
+// Everything in a report is checked against fixed lists or ranges, so a member can neither forge log lines nor fill
+// the log: no free text, no addresses (only the configured server URLs), and at most ICE_LOG_BURST lines per socket
+// plus ICE_LOG_PER_SEC a second.
+const ICE_LOG_BURST = 200;
+const ICE_LOG_PER_SEC = 2;
+const ICE_STATES = new Set(['new', 'connecting', 'connected', 'disconnected', 'failed', 'closed']);
+const CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx', 'relay']);
+const ICE_PROTOCOLS = new Set(['udp', 'tcp', 'tls']);
+
+const oneOf = (set, v) => (typeof v === 'string' && set.has(v) ? v : '?');
+const count = (v) => (Number.isInteger(v) && v >= 0 && v < 1000 ? v : 0);
+// A URL is shown only when it is one of ours: anything else a browser reports (or a member makes up) is left out.
+const ourIceUrl = (v) => (typeof v === 'string' && (ICE.turn.includes(v) || ICE.stun.includes(v)) ? v : null);
+/** "host:port" of an ICE URL (default ports filled in), or null. */
+function iceHostPort(url) {
+  const m = /^(stun|turn)(s?):([^?]+?)(?::(\d{1,5}))?(?:\?.*)?$/.exec(String(url));
+  return m ? `${m[3].toLowerCase()}:${m[4] || (m[2] ? '5349' : '3478')}` : null;
+}
+// Chrome names the server of a candidate error "stun:host:port" even for a TURN server: matched by host and port.
+const ourIceServer = (v) => {
+  const hp = typeof v === 'string' && v.length < 300 ? iceHostPort(v) : null;
+  return hp && [...ICE.turn, ...ICE.stun].some((u) => iceHostPort(u) === hp) ? hp : null;
+};
+
+/** The log line for one report, or null when it is not one. */
+function iceLogText(msg) {
+  switch (msg.event) {
+    case 'start':
+      return 'new connection';
+    case 'state':
+      return ICE_STATES.has(msg.state) ? msg.state : null;
+    case 'restart':
+      return `no connection yet: ICE restart ${count(msg.attempt)}`;
+    case 'gathered': {
+      const c = msg.candidates && typeof msg.candidates === 'object' ? msg.candidates : {};
+      const list = [...CANDIDATE_TYPES].map((t) => `${t} ${count(c[t])}`).join(', ');
+      const what = msg.done === true ? 'own candidates gathered' : 'own candidates so far (still gathering)';
+      return `${what}: ${list}${count(c.relay) || !ICE.turn.length ? '' : ' (no TURN relay)'}`;
+    }
+    case 'candidate-error': {
+      const server = ourIceServer(msg.url);
+      const code = Number.isInteger(msg.code) && msg.code >= 0 && msg.code < 1000 ? msg.code : '?';
+      return `ICE server error ${code}${server ? ` from ${server}` : ''}`;
+    }
+    case 'route': {
+      const local = oneOf(CANDIDATE_TYPES, msg.local);
+      const remote = oneOf(CANDIDATE_TYPES, msg.remote);
+      const relayed = local === 'relay' || remote === 'relay';
+      const via = local === 'relay' ? [ourIceUrl(msg.url), msg.relayProtocol && `to TURN over ${oneOf(ICE_PROTOCOLS, msg.relayProtocol)}`].filter(Boolean) : [];
+      const pair = `local ${local} <-> remote ${remote}, ${oneOf(ICE_PROTOCOLS, msg.protocol)}`;
+      return relayed ? `route: TURN relay (${local === 'relay' ? (remote === 'relay' ? 'both sides' : 'own') : 'theirs'}${via.length ? `, ${via.join(', ')}` : ''}) · ${pair}` : `route: direct (${pair})`;
+    }
+    default:
+      return null;
+  }
+}
+
+/** One 'ice-log' report from a member: logged when ICE_LOG is on, it is valid and the socket has budget left. */
+function logIce(ws, msg, now) {
+  if (!ICE_LOG || !registered(ws) || typeof msg.peer !== 'string' || !ID_RE.test(msg.peer)) return;
+  ws.iceLogTokens = Math.min(ICE_LOG_BURST, (ws.iceLogTokens ?? ICE_LOG_BURST) + ((now - (ws.iceLogAt ?? now)) / 1000) * ICE_LOG_PER_SEC);
+  ws.iceLogAt = now;
+  if (ws.iceLogTokens < 1) return;
+  const text = iceLogText(msg);
+  if (!text) return;
+  ws.iceLogTokens -= 1;
+  const members = live.get(ws.room);
+  const t = typeof msg.t === 'number' && Number.isFinite(msg.t) && msg.t >= 0 && msg.t < 1e6 ? ` +${msg.t.toFixed(1)}s` : '';
+  // Names are members' own text: quoted, with every character a log viewer could take for a line break escaped, so
+  // they cannot pass for anything else in the line.
+  const quote = (v) => JSON.stringify(String(v)).replace(/[\u0080-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const who = (id) => `${quote(members?.get(id)?.name ?? 'left')} (${id.slice(0, 8)})`;
+  console.log(`[ice] room ${quote(ws.room)}: ${who(ws.id)} -> ${who(msg.peer)}${t}: ${text}`);
 }
 
 // ---- Helpers ---------------------------------------------------------------
@@ -1550,6 +1630,7 @@ async function handleJoin(ws, msg) {
   try {
     // resumed: this join took over the live entry of the same participant (a reconnect).
     const welcome = { type: 'welcome', id, room: room.name, peers, resumed: !!existing, iceServers: iceServers(id) };
+    if (ICE_LOG) welcome.iceLog = true; // report how each link connects (see logIce)
     const drive = driveInfo(room, id);
     if (drive) {
       welcome.drive = drive;
@@ -1733,6 +1814,10 @@ wss.on('connection', (ws, req) => {
           leave(ws);
           break;
 
+        case 'ice-log':
+          logIce(ws, msg, now);
+          break;
+
         default:
           break;
       }
@@ -1793,6 +1878,7 @@ wss.on('close', () => clearInterval(heartbeat));
 
 server.listen(PORT, HOST, () => {
   console.log(`Three-Eight listening on ${server instanceof https.Server ? 'https' : 'http'}://${HOST}:${PORT} (data: ${DATA_DIR})`);
+  if (ICE_LOG) console.log('ICE_LOG: members report how their calls connect; lines start with [ice].');
   if (TLS_FILES) console.log(`TLS certificate valid until ${certValidTo(tlsInUse.cert)}; it is read again on SIGHUP and every 12 hours.`);
 });
 

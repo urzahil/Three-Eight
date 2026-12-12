@@ -307,7 +307,18 @@ class Room {
     this._life = new AbortController();
     this.life = this._life.signal;
 
+    // ?debug logs each link's route (direct or through TURN); ?relay tries TURN only, to check it works.
+    const params = new URLSearchParams(location.search);
     this.mesh = new Mesh(signaling, id, iceServers);
+    this.mesh.debug = params.has('debug');
+    this.mesh.relayOnly = params.has('relay');
+    // The server asked for reports of how each link connects (ICE_LOG): it logs them, for calls it cannot see.
+    this._setIceLog(welcome.iceLog);
+    if (this.mesh.relayOnly) {
+      const turn = iceServers.some((s) => [s?.urls].flat().some((u) => /^turns?:/.test(String(u))));
+      if (turn) console.info('[ice] ?relay: links use TURN only');
+      else console.warn('[ice] ?relay, but the server gave no TURN server: no link can connect');
+    }
     this.mesh.setTrack('audio', media.audioTrack);
     this.mesh.setTrack('video', media.videoTrack);
     this.player = new MoviePlayer($('movie'), $('subs-layer'));
@@ -372,6 +383,7 @@ class Room {
       this._setConn('');
       this._setDrive(e.detail?.drive); // the admin may have changed it while we were away
       if (Array.isArray(e.detail?.iceServers)) this.mesh.setIceServers(e.detail.iceServers); // fresh TURN credentials
+      this._setIceLog(e.detail?.iceLog);
     });
     signaling.addEventListener('ice', (e) => this.mesh.setIceServers(e.detail)); // renewed before the old ones expire
     signaling.addEventListener('drive', (e) => this._setDrive(e.detail));
@@ -419,6 +431,11 @@ class Room {
     } catch {
       /* not supported */
     }
+  }
+
+  /** Send ICE reports (see Peer._report) while the server wants them. */
+  _setIceLog(on) {
+    this.mesh.reportIce = on === true ? (report) => this.signaling.send({ type: 'ice-log', ...report }) : null;
   }
 
   _setConn(text) {

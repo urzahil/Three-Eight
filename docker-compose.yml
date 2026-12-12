@@ -24,6 +24,8 @@ services:
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_USERNAME: ${TURN_USERNAME:-}
       TURN_PASSWORD: ${TURN_PASSWORD:-}
+      # true: browsers report how each call connects (direct or through TURN), logged as [ice] lines. For debugging.
+      ICE_LOG: ${ICE_LOG:-false}
       # Optional Google Drive folders for rooms (see README): path of the service account's JSON key
       # inside the container. Uncomment the volume below and set
       # GOOGLE_SERVICE_ACCOUNT=/run/secrets/google-service-account.json in .env.

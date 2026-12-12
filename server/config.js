@@ -27,6 +27,14 @@ function trustedHops(env) {
   throw new ConfigError(`TRUST_PROXY=${shown(raw)} is not valid (expected true, false or a number of proxies, e.g. 2).`);
 }
 
+/** An on/off setting: '' / false / no / 0 = off, true / yes / 1 = on. */
+function boolSetting(env, name) {
+  const raw = String(env[name] ?? '').trim();
+  if (raw === '' || /^(false|no|0)$/i.test(raw)) return false;
+  if (/^(true|yes|1)$/i.test(raw)) return true;
+  throw new ConfigError(`${name}=${shown(raw)} is not valid (expected true or false).`);
+}
+
 /** Memory for the Drive cache in MB: a non-negative number, or `def` when unset. (The minimum is applied by the caller, with a warning.) */
 function driveCacheMb(env, def) {
   const raw = String(env.DRIVE_CACHE_MB ?? '').trim();
@@ -115,4 +123,4 @@ function adminPassword(env) {
   return raw;
 }
 
-module.exports = { ConfigError, intSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles, MIN_ADMIN_PASSWORD };
+module.exports = { ConfigError, intSetting, boolSetting, trustedHops, driveCacheMb, adminPassword, iceSettings, tlsFiles, MIN_ADMIN_PASSWORD };
