@@ -270,7 +270,7 @@ export class MoviePlayer extends EventTarget {
     this.video.load();
     this.file?.close?.(); // remote files: stop downloading
     this.file = null;
-    this._emit('unload');
+    this._emit('unloaded'); // not 'unload': Chrome treats any listener by that name as a page-unload listener (Permissions-Policy "unload")
     this.demux = null;
     this.mode = null;
     for (const [id, s] of this.subtitles) if (s.source === 'embedded') this.subtitles.delete(id);
