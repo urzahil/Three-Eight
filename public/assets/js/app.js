@@ -340,7 +340,7 @@ class Room {
         if ($('movie-dialog').open) this._renderMovieDialog();
       }
     });
-    this.player.addEventListener('unload', () => {
+    this.player.addEventListener('unloaded', () => {
       if (this.swarm.film?.local) this.swarm.closeFilm(); // a streamed film closes with its RemoteFile
     });
     this.drive = null; // DriveClient when the admin attached a Google Drive folder to this room
