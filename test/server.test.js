@@ -2505,6 +2505,82 @@ test('TURN credentials: not in the public config, in the welcome after the passw
   s.stop();
 });
 
+// ---- ICE_LOG: members report how their calls connect ---------------------------------------------------------------
+test('ICE_LOG: off by default; when on, members\' reports are logged, checked field by field and rate-limited', async () => {
+  const { boolSetting, ConfigError } = require('../server/config');
+  assert.strictEqual(boolSetting({}, 'ICE_LOG'), false);
+  assert.strictEqual(boolSetting({ ICE_LOG: 'true' }, 'ICE_LOG'), true);
+  assert.strictEqual(boolSetting({ ICE_LOG: ' No ' }, 'ICE_LOG'), false);
+  assert.throws(() => boolSetting({ ICE_LOG: 'maybe' }, 'ICE_LOG'), ConfigError);
+
+  const turnUrl = 'turn:turn.example.com:3478?transport=udp';
+  const setUp = async (env) => {
+    const s = await spawnServer({ TURN_URLS: turnUrl, TURN_SECRET: 'x-secret', ...env });
+    const ck = await adminCookie(s.base);
+    await fetch(s.base + '/api/admin/rooms', { method: 'POST', headers: { 'content-type': 'application/json', cookie: ck }, body: JSON.stringify({ name: 'ice-room', password: 'ip' }) });
+    const member = async (id, name) => {
+      const ws = await wsAt(s.base);
+      ws.sendJson({ type: 'join', room: 'ice-room', id, name, password: 'ip', secret: secretOf(id) });
+      return { ws, welcome: await nextMatching(ws, (m) => m.type === 'welcome') };
+    };
+    return { s, member };
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  // Off: no request in the welcome, and reports are ignored.
+  {
+    const { s, member } = await setUp({});
+    const a = await member('iceoff0001', 'Ann');
+    assert.strictEqual(a.welcome.iceLog, undefined);
+    a.ws.sendJson({ type: 'ice-log', peer: 'iceoff0002', event: 'state', state: 'connected', t: 1 });
+    await settle();
+    assert(!s.out.log.includes('[ice]'), s.out.log);
+    a.ws.close();
+    s.stop();
+  }
+
+  const { s, member } = await setUp({ ICE_LOG: 'true' });
+  const a = await member('iceon00001', 'Ann');
+  const b = await member('iceon00002', 'Bo"b\u0007\u0085\u2028x');
+  assert.strictEqual(a.welcome.iceLog, true);
+  const report = (r) => a.ws.sendJson({ type: 'ice-log', peer: 'iceon00002', t: 56.07, ...r });
+  report({ event: 'state', state: 'failed' });
+  report({ event: 'restart', attempt: 3 });
+  report({ event: 'gathered', candidates: { host: 2, srflx: 1, relay: 0 }, done: true });
+  report({ event: 'candidate-error', code: 701, url: 'stun:turn.example.com:3478' }); // Chrome's name for our TURN server
+  report({ event: 'candidate-error', code: 701, url: 'stun:evil.example.com:3478\nFAKE' });
+  report({ event: 'route', local: 'relay', remote: 'srflx', protocol: 'udp', relayProtocol: 'tcp', url: turnUrl });
+  report({ event: 'route', local: 'host\n[ice] forged', remote: 'host', protocol: 'udp', url: 'turn:evil.example.com' });
+  report({ event: 'state', state: 'connected\nforged' }); // not a state: not logged
+  report({ event: 'nonsense' });
+  a.ws.sendJson({ type: 'ice-log', peer: '../bad id', event: 'state', state: 'failed' });
+  await settle();
+  const lines = s.out.log.split('\n').filter((l) => l.startsWith('[ice]'));
+  const who = '"Ann" (iceon000) -> "Bo\\"b\\u0085\\u2028x" (iceon000) +56.1s:'; // the bell is gone; the quote, NEL and line separator escaped
+  assert.deepStrictEqual(lines, [
+    `[ice] room "ice-room": ${who} failed`,
+    `[ice] room "ice-room": ${who} no connection yet: ICE restart 3`,
+    `[ice] room "ice-room": ${who} own candidates gathered: host 2, srflx 1, prflx 0, relay 0 (no TURN relay)`,
+    `[ice] room "ice-room": ${who} ICE server error 701 from turn.example.com:3478`,
+    `[ice] room "ice-room": ${who} ICE server error 701`,
+    `[ice] room "ice-room": ${who} route: TURN relay (own, ${turnUrl}, to TURN over tcp) · local relay <-> remote srflx, udp`,
+    `[ice] room "ice-room": ${who} route: direct (local ? <-> remote host, udp)`,
+  ]);
+  assert(!s.out.log.includes('evil') && !s.out.log.includes('forged') && !s.out.log.includes('FAKE'));
+
+  // A socket that is not a member is ignored; a member that floods gets ICE_LOG_BURST lines, not more.
+  const stranger = await wsAt(s.base);
+  stranger.sendJson({ type: 'ice-log', peer: 'iceon00002', event: 'state', state: 'new' });
+  for (let i = 0; i < 400; i++) b.ws.sendJson({ type: 'ice-log', peer: 'iceon00001', event: 'state', state: 'new' });
+  await settle();
+  const flood = s.out.log.split('\n').filter((l) => l.includes('-> "Ann"')).length;
+  assert(flood >= 200 && flood <= 202, `${flood} lines from 400 reports`);
+  stranger.close();
+  a.ws.close();
+  b.ws.close();
+  s.stop();
+});
+
 // ---- ADMIN_PASSWORD ------------------------------------------------------------------------------------------------
 test('ADMIN_PASSWORD: an example value, a short one or only spaces stops the server, without printing it', async () => {
   const { adminPassword, ConfigError } = require('../server/config');

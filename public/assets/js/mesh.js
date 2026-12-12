@@ -355,6 +355,9 @@ class Peer {
     // ours from the one it knows (and drop candidates meant for an old one). `remoteConn` is theirs, once known.
     this.connId = Math.random().toString(36).slice(2, 14);
     this.remoteConn = null;
+    this.startedAt = Date.now(); // for the times in ICE reports
+    this._candidates = null; // own candidates by type, counted while gathering (ICE reports)
+    this._candidateErrors = new Set(); // reported once each
 
     const pc = new RTCPeerConnection(mesh.rtcConfig());
     this.pc = pc;
@@ -457,7 +460,21 @@ class Peer {
     };
     pc.onicecandidate = ({ candidate }) => {
       if (candidate) mesh.signaling.signal(id, { candidate, conn: this.connId });
+      if (candidate && this._candidates && candidate.type) this._candidates[candidate.type] = (this._candidates[candidate.type] || 0) + 1;
     };
+    // ICE reports: what this browser found for the link (a missing relay means it could not reach the TURN server),
+    // and the errors the STUN/TURN servers gave it.
+    pc.onicegatheringstatechange = () => {
+      if (pc.iceGatheringState === 'gathering') this._candidates = {};
+      else if (pc.iceGatheringState === 'complete') this._reportCandidates(true);
+    };
+    pc.onicecandidateerror = (e) => {
+      const key = `${e.errorCode} ${e.url}`;
+      if (this._candidateErrors.has(key) || this._candidateErrors.size >= 20) return;
+      this._candidateErrors.add(key);
+      this._report({ event: 'candidate-error', code: e.errorCode, url: e.url });
+    };
+    this._report({ event: 'start' });
     // Watchdog: if the connection doesn't come up, restart ICE (fresh
     // candidates). Covers rare negotiation races and network changes.
     this._attempts = 0;
@@ -470,6 +487,8 @@ class Peer {
           if (!this.open && this.dc.readyState !== 'open') this.mesh._channelClosed(this);
           return;
         }
+        this._reportCandidates(false); // a TURN server that does not answer can hold gathering open for long
+        this._report({ event: 'restart', attempt: this._attempts });
         if (pc.signalingState === 'have-local-offer') {
           // Our offer (first or ICE restart) got no answer: lost on the way, e.g. while a socket reconnected. restartIce() does nothing
           // until the negotiation is over, so send the same offer again: answering it twice is harmless.
@@ -494,7 +513,9 @@ class Peer {
       if (this.closed) return;
       const s = pc.connectionState;
       this.mesh._emit('peer-state', { peer: this, state: s });
-      if (s === 'connected' && this.mesh.debug) this._logRoute();
+      if (s === 'connected' || s === 'failed') this._reportCandidates(false);
+      this._report({ event: 'state', state: s });
+      if (s === 'connected' && (this.mesh.debug || this.mesh.reportIce)) this._logRoute();
       // A link that worked and drops (network change): the watchdog stopped once it was up, so start it again.
       if (s === 'disconnected' || s === 'failed') this._rearmWatchdog();
       if ((s === 'failed' || s === 'closed') && this.orphaned) {
@@ -526,15 +547,33 @@ class Peer {
     }
   }
 
+  /** Report this gathering round's own candidates once: when it completes (`done`), or earlier when it matters. */
+  _reportCandidates(done) {
+    if (!this._candidates) return;
+    this._report({ event: 'gathered', candidates: this._candidates, done });
+    this._candidates = null;
+  }
+
+  /** Send one ICE report to the server, when it asked for them (ICE_LOG): it logs how links connect. */
+  _report(event) {
+    if (!this.mesh.reportIce || this.closed) return;
+    this.mesh.reportIce({ ...event, peer: this.id, t: Math.round((Date.now() - this.startedAt) / 100) / 10 });
+  }
+
   /**
-   * Debug (`?debug`): log which way this link goes once it connects, and again whenever ICE picks another pair
-   * (an ICE restart, a network change). Only the browsers see this: TURN traffic never passes through our server.
+   * Which way this link goes once it connects, and again whenever ICE picks another pair (an ICE restart, a network
+   * change): in the console with `?debug`, to the server when it asked (ICE_LOG). TURN traffic never passes
+   * through our server, so only the browsers know.
    */
   async _logRoute() {
     const route = await this.route();
     if (this.closed || !route) return;
     const text = describeRoute(route);
-    if (text !== this._loggedRoute) console.info(`[ice] ${this.name || this.id}: ${text}`);
+    if (text !== this._loggedRoute) {
+      if (this.mesh.debug) console.info(`[ice] ${this.name || this.id}: ${text}`);
+      const { local, remote, protocol, relayProtocol, url } = route;
+      this._report({ event: 'route', local, remote, protocol, relayProtocol, url });
+    }
     this._loggedRoute = text;
     // Chrome tells us when the pair changes; elsewhere the next 'connected' logs it.
     const ice = this.pc.sctp?.transport?.iceTransport;
@@ -797,6 +836,7 @@ export class Mesh extends EventTarget {
     this.screenStream = new MediaStream(); // our shared screen, in a stream of its own (see routeVideo)
     this.lowPower = false;
     this.debug = false; // log each link's route (see Peer._logRoute)
+    this.reportIce = null; // (report) => void, when the server asked for ICE reports (see Peer._report)
     this.relayOnly = false; // test switch: candidates through TURN only, so a link connects through it or not at all
 
     // The newcomer initiates connections to everyone already in the room;

@@ -131,7 +131,7 @@ The default port is `4567`. For local testing, `http://localhost:4567` is a secu
 
 For a direct Node deployment, supply settings as environment variables.
 
-With Docker Compose, `.env` is only used to fill in the values `docker-compose.yml` refers to: `ADMIN_PASSWORD`, `MAX_ROOM_SIZE`, `TURN_URLS`, `TURN_SECRET`, `TURN_USERNAME`, `TURN_PASSWORD`, `GOOGLE_SERVICE_ACCOUNT`, `DRIVE_CACHE_MB` (and `TURN_REALM` for the optional coturn service). Any other setting, such as `ALLOWED_ORIGINS`, `STUN_URLS` or `TRUST_PROXY`, must be added to (or changed in) the `environment:` section of `docker-compose.yml`.
+With Docker Compose, `.env` is only used to fill in the values `docker-compose.yml` refers to: `ADMIN_PASSWORD`, `MAX_ROOM_SIZE`, `TURN_URLS`, `TURN_SECRET`, `TURN_USERNAME`, `TURN_PASSWORD`, `ICE_LOG`, `GOOGLE_SERVICE_ACCOUNT`, `DRIVE_CACHE_MB` (and `TURN_REALM` for the optional coturn service). Any other setting, such as `ALLOWED_ORIGINS`, `STUN_URLS` or `TRUST_PROXY`, must be added to (or changed in) the `environment:` section of `docker-compose.yml`.
 
 | Variable | Default | Description |
 |---|---|---|
@@ -146,6 +146,7 @@ With Docker Compose, `.env` is only used to fill in the values `docker-compose.y
 | `TURN_URLS` | — | Optional comma-separated TURN URLs |
 | `TURN_SECRET` | — | coturn shared secret for temporary credentials |
 | `TURN_USERNAME` / `TURN_PASSWORD` | — | Static TURN credentials (alternative to `TURN_SECRET`) |
+| `ICE_LOG` | `false` | `true` logs how each call connects, as the browsers report it (see [Checking that TURN is used](#checking-that-turn-is-used)) |
 | `GOOGLE_SERVICE_ACCOUNT` | — | Path to service-account JSON for Drive integration |
 | `DRIVE_CACHE_MB` | `256` | Drive stream cache in memory; minimum 32 MB |
 | `TLS_CERT` / `TLS_KEY` | — | Certificate and key for serving TLS directly instead of using a proxy; read again on `SIGHUP` and every 12 hours (see [Without a reverse proxy](#without-a-reverse-proxy-tls_cert--tls_key)) |
@@ -179,7 +180,22 @@ Three-Eight's Compose file includes a commented coturn service with step-by-step
 
 ### Checking that TURN is used
 
-Relayed media goes from browser to TURN server and never passes through Three-Eight, so the server cannot log it. The browsers can:
+Relayed media goes from browser to TURN server and never passes through Three-Eight, so the server cannot see it. The browsers can, and they can tell the server.
+
+**In the server log (`ICE_LOG=true`).** Every member's browser then reports how each of its links connects, and the server logs one `[ice]` line per report. Nobody needs a special link, so this works for phones too, where there is no console. With Docker Compose, set `ICE_LOG=true` in `.env`, run `docker compose up -d`, and follow the lines with `docker compose logs -f three-eight | grep '\[ice\]'`:
+
+```
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +0.0s: new connection
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +8.0s: no connection yet: ICE restart 1
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +8.0s: own candidates so far (still gathering): host 2, srflx 1, prflx 0, relay 0 (no TURN relay)
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +8.1s: ICE server error 701 from turn.example.com:3478
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +20.3s: connected
+[ice] room "movies": "Ann" (3k2j1h0g) -> "Bob" (5f4d3s2a) +20.3s: route: TURN relay (both sides, turn:turn.example.com:3478?transport=udp, to TURN over udp) · local relay <-> remote relay, udp
+```
+
+Each line is one person's view of their link to another person, with the seconds since that link started. A link that does not connect is restarted after 8, 20, 36 and 56 seconds (`ICE restart`), and rebuilt (`new connection`) after that. "own candidates" are the ways that browser offered to be reached: without a `relay` it could not get a relay from the TURN server, and an `ICE server error` usually says why (701: no answer, 401: wrong credentials, 403: refused, 486: quota reached). The reports hold connection types and the configured server URLs only, never IP addresses. A member's reports are limited to 200 lines plus 2 a second; turn `ICE_LOG` off again once you have what you need.
+
+**In the browser console:**
 
 - **`?debug`** at the end of the room's address (`https://example.com/my-room?debug`) logs, in the browser console, the route of each link when it connects and whenever it changes, for example `[ice] Bob: TURN relay (ours, via turn:turn.example.com:3478?transport=udp, to TURN over udp) · local relay ↔ remote srflx, udp` or `[ice] Bob: direct (local host ↔ remote srflx, udp)`. `await room.mesh.routes()` in the console lists every link's current route.
 - **`?debug&relay`** makes that browser connect through TURN only. If calls connect and the console shows `TURN relay`, the TURN server and its credentials work. If no link connects, TURN does not work from that network: check the coturn log, the secret and the relay ports. Without TURN configured, the console warns that no link can connect.
