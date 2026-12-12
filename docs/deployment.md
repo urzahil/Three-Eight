@@ -177,6 +177,15 @@ Usually, no. STUN is enough for many home connections. TURN can help a participa
 
 Three-Eight's Compose file includes a commented coturn service with step-by-step instructions. To use it, uncomment it and set `TURN_SECRET`, `TURN_REALM` (the TURN host name) and `TURN_URLS` in `.env` (see `.env.example`). For a separate coturn server, configure it with `use-auth-secret` and `static-auth-secret`, then set `TURN_URLS` and `TURN_SECRET` in Three-Eight. TURN credentials are handed out only to room members, after the password check, and are renewed while they stay connected; the public `/api/config` lists STUN servers only. With `TURN_SECRET`, every member gets a login of its own (`<expiry>:<member id>`), so coturn's per-login quota (`--user-quota`) counts one person's relays: a browser asks for a relay on each TURN URL for each friend it is linked to (33 with the three URLs of `.env.example` in a full room of 12). The commented coturn service also caps relay bandwidth per link (`--max-bps`) and in total (`--bps-capacity`, in bytes per second): set the total to a little below what your server's connection carries. See the coturn documentation for firewall and relay-port requirements. Avoid enabling TURN unless needed, because relay traffic can be substantial.
 
+### Checking that TURN is used
+
+Relayed media goes from browser to TURN server and never passes through Three-Eight, so the server cannot log it. The browsers can:
+
+- **`?debug`** at the end of the room's address (`https://example.com/my-room?debug`) logs, in the browser console, the route of each link when it connects and whenever it changes, for example `[ice] Bob: TURN relay (ours, via turn:turn.example.com:3478?transport=udp, to TURN over udp) · local relay ↔ remote srflx, udp` or `[ice] Bob: direct (local host ↔ remote srflx, udp)`. `await room.mesh.routes()` in the console lists every link's current route.
+- **`?debug&relay`** makes that browser connect through TURN only. If calls connect and the console shows `TURN relay`, the TURN server and its credentials work. If no link connects, TURN does not work from that network: check the coturn log, the secret and the relay ports. Without TURN configured, the console warns that no link can connect.
+
+Direct links are preferred: on most networks `?debug` shows `direct` even when TURN works, and the relay is used only where a direct link fails.
+
 ## Updating
 
 Pull the new version and rebuild/recreate the app container:

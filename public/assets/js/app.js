@@ -307,7 +307,16 @@ class Room {
     this._life = new AbortController();
     this.life = this._life.signal;
 
+    // ?debug logs each link's route (direct or through TURN); ?relay tries TURN only, to check it works.
+    const params = new URLSearchParams(location.search);
     this.mesh = new Mesh(signaling, id, iceServers);
+    this.mesh.debug = params.has('debug');
+    this.mesh.relayOnly = params.has('relay');
+    if (this.mesh.relayOnly) {
+      const turn = iceServers.some((s) => [s?.urls].flat().some((u) => /^turns?:/.test(String(u))));
+      if (turn) console.info('[ice] ?relay: links use TURN only');
+      else console.warn('[ice] ?relay, but the server gave no TURN server: no link can connect');
+    }
     this.mesh.setTrack('audio', media.audioTrack);
     this.mesh.setTrack('video', media.videoTrack);
     this.player = new MoviePlayer($('movie'), $('subs-layer'));

@@ -356,7 +356,7 @@ class Peer {
     this.connId = Math.random().toString(36).slice(2, 14);
     this.remoteConn = null;
 
-    const pc = new RTCPeerConnection({ iceServers: mesh.iceServers, bundlePolicy: 'max-bundle' });
+    const pc = new RTCPeerConnection(mesh.rtcConfig());
     this.pc = pc;
     // Our own outgoing tracks get dedicated send-only transceivers, so turning
     // the camera on/off later is just a replaceTrack() — no renegotiation.
@@ -494,6 +494,7 @@ class Peer {
       if (this.closed) return;
       const s = pc.connectionState;
       this.mesh._emit('peer-state', { peer: this, state: s });
+      if (s === 'connected' && this.mesh.debug) this._logRoute();
       // A link that worked and drops (network change): the watchdog stopped once it was up, so start it again.
       if (s === 'disconnected' || s === 'failed') this._rearmWatchdog();
       if ((s === 'failed' || s === 'closed') && this.orphaned) {
@@ -514,6 +515,33 @@ class Peer {
         }, 4000);
       }
     };
+  }
+
+  /** The route this link's traffic takes (see selectedRoute()), or null before one is chosen. */
+  async route() {
+    try {
+      return selectedRoute(await this.pc.getStats());
+    } catch {
+      return null; // closed
+    }
+  }
+
+  /**
+   * Debug (`?debug`): log which way this link goes once it connects, and again whenever ICE picks another pair
+   * (an ICE restart, a network change). Only the browsers see this: TURN traffic never passes through our server.
+   */
+  async _logRoute() {
+    const route = await this.route();
+    if (this.closed || !route) return;
+    const text = describeRoute(route);
+    if (text !== this._loggedRoute) console.info(`[ice] ${this.name || this.id}: ${text}`);
+    this._loggedRoute = text;
+    // Chrome tells us when the pair changes; elsewhere the next 'connected' logs it.
+    const ice = this.pc.sctp?.transport?.iceTransport;
+    if (ice && !this._routeWatch) {
+      this._routeWatch = true;
+      ice.addEventListener?.('selectedcandidatepairchange', () => !this.closed && this._logRoute());
+    }
   }
 
   /**
@@ -677,6 +705,42 @@ class Peer {
 }
 
 /**
+ * The candidate pair a link uses, from its getStats() report: { relayed, local, remote, protocol, relayProtocol,
+ * url }, where local and remote are candidate types (host, srflx, prflx, relay) and url is the TURN server our
+ * relay candidate came from (Chrome only). Null while no pair is selected.
+ */
+export function selectedRoute(report) {
+  if (!report) return null;
+  let pair = null;
+  for (const s of report.values()) {
+    if (s.type === 'transport' && s.selectedCandidatePairId) pair = report.get(s.selectedCandidatePairId) || pair;
+  }
+  // Firefox has no transport stats: it marks the pair itself.
+  if (!pair) for (const s of report.values()) if (s.type === 'candidate-pair' && s.selected) pair = s;
+  if (!pair) return null;
+  const local = report.get(pair.localCandidateId);
+  const remote = report.get(pair.remoteCandidateId);
+  if (!local || !remote) return null;
+  return {
+    relayed: local.candidateType === 'relay' || remote.candidateType === 'relay',
+    local: local.candidateType || '?',
+    remote: remote.candidateType || '?',
+    protocol: local.protocol || '?',
+    relayProtocol: local.relayProtocol || null,
+    url: local.url || null,
+  };
+}
+
+/** One line for the console: "TURN relay (ours, via turn:host:3478, udp) · local relay ↔ remote srflx". */
+export function describeRoute(r) {
+  const pairText = `local ${r.local} ↔ remote ${r.remote}, ${r.protocol}`;
+  if (!r.relayed) return `direct (${pairText})`;
+  const side = r.local === 'relay' ? (r.remote === 'relay' ? 'both sides' : 'ours') : 'theirs';
+  const via = r.local === 'relay' ? [r.url && `via ${r.url}`, r.relayProtocol && `to TURN over ${r.relayProtocol}`].filter(Boolean) : [];
+  return `TURN relay (${[side, ...via].join(', ')}) · ${pairText}`;
+}
+
+/**
  * The ICE servers this browser accepts. A browser refuses to create any RTCPeerConnection when one server in the
  * list is unusable to it (a malformed URL, a TURN server without credentials): every call would fail. The server
  * checks its settings at startup, but a browser can be stricter, so the servers are tried here too and the refused
@@ -732,6 +796,8 @@ export class Mesh extends EventTarget {
     this.outStream = new MediaStream(); // camera and microphone
     this.screenStream = new MediaStream(); // our shared screen, in a stream of its own (see routeVideo)
     this.lowPower = false;
+    this.debug = false; // log each link's route (see Peer._logRoute)
+    this.relayOnly = false; // test switch: candidates through TURN only, so a link connects through it or not at all
 
     // The newcomer initiates connections to everyone already in the room;
     // existing members wait for its offer. Avoiding simultaneous offers
@@ -965,15 +1031,29 @@ export class Mesh extends EventTarget {
    * (a TURN allocation made with expired credentials cannot be renewed).
    */
   setIceServers(list) {
-    const iceServers = usableIceServers(list);
-    this.iceServers = iceServers;
+    this.iceServers = usableIceServers(list);
     for (const p of this.peers.values()) {
       try {
-        p.pc.setConfiguration({ iceServers, bundlePolicy: 'max-bundle' }); // as the link was created (see Peer)
+        p.pc.setConfiguration(this.rtcConfig()); // as the link was created (see Peer)
       } catch {
         /* closed, or the browser refuses the change: the link keeps its servers */
       }
     }
+  }
+
+  /** The RTCPeerConnection configuration of every link. */
+  rtcConfig() {
+    return { iceServers: this.iceServers, bundlePolicy: 'max-bundle', iceTransportPolicy: this.relayOnly ? 'relay' : 'all' };
+  }
+
+  /** Debug: the route of every link, by name (`await room.mesh.routes()` in the console with `?debug`). */
+  async routes() {
+    const out = {};
+    for (const p of this.peers.values()) {
+      const r = await p.route();
+      out[p.name || p.id] = r ? describeRoute(r) : 'not connected';
+    }
+    return out;
   }
 
   setLowPower(v) {

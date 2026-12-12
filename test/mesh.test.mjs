@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './browser-globals.mjs';
-import { Reassembler, ChunkSender, FilmQueue, MAX_FILM_QUEUED, MAX_QUEUED, routeVideo, screenBudget, Mesh, MAX_OFFERS_PER_PEER, OFFER_WINDOW_MS, usableIceServers } from '../public/assets/js/mesh.js';
+import { Reassembler, ChunkSender, FilmQueue, MAX_FILM_QUEUED, MAX_QUEUED, routeVideo, screenBudget, Mesh, MAX_OFFERS_PER_PEER, OFFER_WINDOW_MS, usableIceServers, selectedRoute, describeRoute } from '../public/assets/js/mesh.js';
 
 const CHUNK = 12 * 1024;
 const chunk = (mid, i, n, d = 'x') => ({ type: '_chunk', mid, i, n, d });
@@ -648,4 +648,51 @@ test('the watchdog starts again when a link that worked drops; close() clears a 
   assert.ok(peer._rebuildTimer);
   mesh.close();
   assert.equal(peer.closed, true);
+});
+
+// ---- Route of a link (debug logging) --------------------------------------
+const statsReport = (entries) => new Map(entries.map((e) => [e.id, e]));
+
+test('selectedRoute follows the transport to the selected pair (Chrome)', () => {
+  const report = statsReport([
+    { id: 'T', type: 'transport', selectedCandidatePairId: 'P2' },
+    { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1' },
+    { id: 'P2', type: 'candidate-pair', localCandidateId: 'L2', remoteCandidateId: 'R1' },
+    { id: 'L1', type: 'local-candidate', candidateType: 'host', protocol: 'udp' },
+    { id: 'L2', type: 'local-candidate', candidateType: 'relay', protocol: 'udp', relayProtocol: 'tcp', url: 'turn:turn.example.com:3478?transport=tcp' },
+    { id: 'R1', type: 'remote-candidate', candidateType: 'srflx', protocol: 'udp' },
+  ]);
+  const r = selectedRoute(report);
+  assert.deepEqual(r, { relayed: true, local: 'relay', remote: 'srflx', protocol: 'udp', relayProtocol: 'tcp', url: 'turn:turn.example.com:3478?transport=tcp' });
+  assert.equal(describeRoute(r), 'TURN relay (ours, via turn:turn.example.com:3478?transport=tcp, to TURN over tcp) · local relay ↔ remote srflx, udp');
+});
+
+test('selectedRoute uses the pair marked selected when there is no transport (Firefox)', () => {
+  const report = statsReport([
+    { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1', selected: true },
+    { id: 'L1', type: 'local-candidate', candidateType: 'srflx', protocol: 'udp' },
+    { id: 'R1', type: 'remote-candidate', candidateType: 'relay', protocol: 'udp' },
+  ]);
+  const r = selectedRoute(report);
+  assert.equal(r.relayed, true);
+  assert.equal(describeRoute(r), 'TURN relay (theirs) · local srflx ↔ remote relay, udp');
+});
+
+test('selectedRoute: a direct link, and none before a pair is chosen', () => {
+  const direct = statsReport([
+    { id: 'T', type: 'transport', selectedCandidatePairId: 'P1' },
+    { id: 'P1', type: 'candidate-pair', localCandidateId: 'L1', remoteCandidateId: 'R1' },
+    { id: 'L1', type: 'local-candidate', candidateType: 'host', protocol: 'udp' },
+    { id: 'R1', type: 'remote-candidate', candidateType: 'prflx', protocol: 'udp' },
+  ]);
+  assert.equal(describeRoute(selectedRoute(direct)), 'direct (local host ↔ remote prflx, udp)');
+  assert.equal(selectedRoute(statsReport([{ id: 'T', type: 'transport' }])), null);
+  assert.equal(selectedRoute(null), null);
+});
+
+test('Mesh.rtcConfig asks for relay candidates only when relayOnly is set', () => {
+  const mesh = new Mesh(new EventTarget(), 'me', []);
+  assert.equal(mesh.rtcConfig().iceTransportPolicy, 'all');
+  mesh.relayOnly = true;
+  assert.equal(mesh.rtcConfig().iceTransportPolicy, 'relay');
 });
