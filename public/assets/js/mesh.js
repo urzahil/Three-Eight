@@ -577,6 +577,10 @@ class Peer {
         const collision = d.type === 'offer' && !readyForOffer;
         this.ignoreOffer = !this.polite && collision;
         if (this.ignoreOffer) return;
+        // An answer is only valid while our offer waits for it. One that arrives otherwise is a duplicate (the watchdog
+        // re-sends an offer that looks lost, and both copies get answered) or late (the offer was rolled back): drop it,
+        // or setRemoteDescription throws InvalidStateError ("Called in wrong state: stable").
+        if (d.type === 'answer' && pc.signalingState !== 'have-local-offer') return;
         // From now on this is the connection of theirs we negotiate with: candidates of any other one are dropped.
         if (data.conn) this.remoteConn = data.conn;
         this.settingRemoteAnswer = d.type === 'answer';
