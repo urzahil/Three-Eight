@@ -17,6 +17,7 @@ import { MobilePip } from './room/mobilepip.js';
 import { Settings } from './room/settings.js';
 import { Keyboard } from './room/keyboard.js';
 import { Screen } from './room/screen.js';
+import { Resume } from './room/resume.js';
 
 /**
  * This tab's participant id and the secret that goes with it (kept across reloads, so a rejoin replaces our old
@@ -371,6 +372,7 @@ class Room {
     this._initMovie();
     this._initPip();
     this._initSettings();
+    this._initResume();
     this._initKeyboard();
 
     for (const p of welcome.peers) {
@@ -446,12 +448,14 @@ class Room {
   /** `keepDriveSession`: another tab of this browser still uses the Drive cookie, so it is not cleared. */
   leave(explicit, { keepDriveSession = false } = {}) {
     if (this.left) return;
+    if (this._resumeTimer) this._resumeTrack(true); // where the movie was, for next time (also on 'pagehide', which calls this)
     this.left = true;
     this._life.abort(); // the listeners on document and window
     this._resizeObserver?.disconnect();
     document.removeEventListener('keydown', this._onKeydown);
     document.removeEventListener('click', this._onDocClick);
     clearInterval(this._timeTimer);
+    clearInterval(this._resumeTimer);
     clearTimeout(this._movieNoteTimer);
     clearTimeout(this._idleTimer);
     try {
@@ -481,4 +485,4 @@ class Room {
 
 // The Room is the glue: it owns the state and wires the parts together. Each part (room/*.js) is a class
 // whose methods are installed on the Room, so they keep using `this.sync`, `this._renderStage()` etc.
-for (const part of [Tiles, Toolbar, Chat, Movie, MovieMenus, DriveBrowser, Pip, MobilePip, Settings, Keyboard, Screen]) mixin(Room, part);
+for (const part of [Tiles, Toolbar, Chat, Movie, MovieMenus, DriveBrowser, Pip, MobilePip, Settings, Keyboard, Screen, Resume]) mixin(Room, part);

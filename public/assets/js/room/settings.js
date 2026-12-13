@@ -126,8 +126,8 @@ export class Settings {
     });
   }
 
-  /** Which movie a subtitle delay is kept for: its fingerprint, its Drive file, or its name and size. '' without one. */
-  _subDelayKey() {
+  /** Which movie a subtitle delay or a resume position is kept for: its fingerprint, its Drive file, or its name and size. '' without one. */
+  _movieKey() {
     const m = this.sync.state.movie;
     if (!m) return '';
     return m.fp || (m.drive?.id ? `d:${m.drive.id}` : `${m.name}:${m.size}`);
@@ -140,7 +140,7 @@ export class Settings {
 
   /** The room's movie changed (or closed): use the delay this browser kept for it, else none. */
   _restoreSubDelay() {
-    const key = this._subDelayKey();
+    const key = this._movieKey();
     if (key === this._subDelayFor) return;
     this._subDelayFor = key;
     const saved = key ? this._savedSubDelays().find((e) => e[0] === key)?.[1] : 0;
@@ -151,7 +151,7 @@ export class Settings {
 
   /** Keep the delay for the current movie (the most recent SUB_DELAY_MOVIES movies). */
   _saveSubDelay(delay) {
-    const key = this._subDelayKey();
+    const key = this._movieKey();
     if (!key) return;
     const list = this._savedSubDelays().filter((e) => e[0] !== key);
     if (delay) list.push([key, delay]);

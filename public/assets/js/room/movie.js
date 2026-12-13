@@ -387,6 +387,7 @@ export class Movie {
     handed = true;
     this.sync.setLocalFile(info, asRoom);
     if (asRoom && file.drive?.folder) this._autoDriveSubtitle(file); // in the background: never holds up playback
+    if (asRoom) this._offerResume(); // started by us: offer where this browser last left it
     if (asRoom) {
       const msg = { id: randomId(), from: this.id, name: this.name, text: `🎬 Started a movie: ${file.name}`, ts: this.signaling.now() };
       this._addChat(msg); // in our own log too, like everything else we say

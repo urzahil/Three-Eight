@@ -410,6 +410,31 @@ async function waitFor(page, fn, arg, timeout = 15000) {
   console.log('late joiner:', a.time, c.time, c.paused);
   assert(!c.paused && Math.abs(a.time - c.time) < 0.4, 'late joiner synced');
 
+  // Resume where you left off: the room pauses at 0:20 and the movie is closed; when Alice starts it again, she is
+  // offered 0:20, and taking it seeks everyone. (The fixture lasts 40 s: the "too early / too late to resume" limits,
+  // 2 and 5 minutes, are shortened.)
+  for (const p of [alice, bob, carol]) await p.evaluate(() => { room.resumeLimits = { start: 3, end: 3 }; });
+  await alice.evaluate(() => { room.sync.seek(20); room.sync.pause(); });
+  await waitFor(alice, () => (JSON.parse(localStorage.getItem('te.positions')) || []).some((e) => e[1] === 20));
+  await waitFor(bob, () => (JSON.parse(localStorage.getItem('te.positions')) || []).some((e) => e[1] === 20));
+  await alice.click('#t-movie');
+  await alice.click('#movie-close');
+  await waitFor(bob, () => document.getElementById('movie-overlay').textContent.includes('Movie closed'));
+  for (const p of [bob, carol]) await p.click('#movie-overlay button');
+  await alice.setInputFiles('#movie-file', MOVIE);
+  await alice.waitForSelector('.toast-action', { timeout: 20000 });
+  assert.match(await alice.textContent('.toast.has-action'), /Resume at 0:20/);
+  assert.strictEqual(await bob.isVisible('.toast-action'), false, 'only the one who starts the movie is asked');
+  for (const p of [bob, carol]) await p.setInputFiles('#movie-file', MOVIE);
+  for (const p of [bob, carol]) await waitFor(p, () => room.sync.fileMatches && document.getElementById('movie').readyState >= 2, null, 20000);
+  await alice.click('.toast-action');
+  for (const p of [alice, bob, carol]) await waitFor(p, () => room.sync.state.pos === 20 && Math.abs(room.player.time - 20) < 0.3); // player.time: MSE playback is shifted
+  console.log('resume where you left off: offered and seeks everyone');
+  // Watched to the end: forgotten.
+  await alice.evaluate(() => { room.sync.seek(38); });
+  await waitFor(alice, () => !(JSON.parse(localStorage.getItem('te.positions')) || []).length);
+  console.log('resume: forgotten near the end');
+
   // Admin sees people online, then deletes the room -> everyone kicked
   await admin.reload();
   await admin.waitForSelector('#panel:not([hidden])');

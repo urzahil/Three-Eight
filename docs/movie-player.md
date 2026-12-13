@@ -4,6 +4,8 @@ Playback controls are synchronized for the room: play/pause, seeking, audio trac
 
 The movie's volume is your own (the slider in the controls), and the movie plays through the speakers or headphones chosen under **Speakers or headphones** (in the lobby's **Devices**, or in **Settings** during the call), like the call. That choice exists in Chrome, Edge and Firefox (Safari plays through the system's output); in Firefox, **Choose…** opens the browser's list of outputs. If the chosen output is not connected, the default one plays instead, until it is back.
 
+Each browser remembers how far the room got in a movie (the 50 most recent movies, saved every 15 s while it plays, on pause and when you leave). Whoever starts that movie again for the room is offered **Resume at 1:23:45** for 20 seconds; it seeks everyone there. Nothing is kept for the first 2 minutes, and a movie watched into its last 5 minutes counts as finished and is forgotten. Only the person who starts the movie is asked: the others follow the room.
+
 A click on the picture plays or pauses for everyone, and a double-click shows it full screen (without pausing anyone). On a phone or tablet a tap only shows or hides the controls: use the play button to play or pause, so a tap meant to find the controls never pauses the film for the room.
 
 While a movie or a shared screen is on the stage, small arrows hide the toolbar at the bottom (the one on its top edge, at the right) and the cameras (the one on their edge facing the picture), and show them again. The choice made outside full screen is remembered on the device. Full screen starts with both hidden; its arrows work there too, and leaving full screen brings back the earlier choice.

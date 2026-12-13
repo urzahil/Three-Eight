@@ -342,6 +342,9 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; border: 1px sol
 .toasts { position: fixed; left: 50%; top: 64px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 100; width: min(420px, calc(100vw - 32px)); pointer-events: none; }
 .toast { background: var(--bg-3); border: 1px solid var(--line); border-radius: var(--r-btn); padding: 10px 14px; box-shadow: var(--shadow); font-size: 14px; animation: toast-in 160ms ease-out; pointer-events: auto; }
 .toast.warn { border-color: var(--warn-border); }
+/* A toast with a button ("Resume at 1:23:45"): the text, then the button on the right. */
+.toast.has-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.toast-action { flex: none; padding: 6px 12px; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } }
 
 /* ---- Arrows that hide the toolbar and the cameras (only while something is on the stage) ---- */
