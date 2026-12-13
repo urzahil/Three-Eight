@@ -4,3 +4,4 @@ test/fixtures/
 .env
 data/
 google-service-account.json
+docker-compose.override.yml
