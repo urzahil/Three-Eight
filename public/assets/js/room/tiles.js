@@ -259,6 +259,8 @@ export class Tiles {
     if (t.shownTrack !== vt || !vt !== !t.video.srcObject) {
       t.shownTrack = vt;
       t.video.srcObject = vt ? new MediaStream([vt]) : null;
+      // Safari on iOS can leave the element on the old (stopped) camera's last frame after a switch: start it.
+      if (vt) t.video.play().catch(() => {});
     }
     this._updateTile(this.id);
     if (this.media.audioTrack !== t.levelTrack) {

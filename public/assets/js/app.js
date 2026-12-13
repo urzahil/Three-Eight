@@ -131,6 +131,7 @@ async function startLobby(room) {
     if (media.videoTrack !== previewVideo) {
       previewVideo = media.videoTrack;
       preview.srcObject = previewVideo ? new MediaStream([previewVideo]) : null;
+      if (previewVideo) preview.play().catch(() => {}); // see _refreshSelfTile: Safari may not restart it on its own
     }
     preview.hidden = !media.videoTrack;
     $('lobby-avatar').hidden = !!media.videoTrack;
