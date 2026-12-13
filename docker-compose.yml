@@ -86,7 +86,7 @@ services:
   #     - --denied-peer-ip=192.0.0.0-192.0.0.255
   #     - --denied-peer-ip=192.168.0.0-192.168.255.255
   #     - --denied-peer-ip=198.18.0.0-198.19.255.255
-  #     - --denied-peer-ip=::
+  #     - "--denied-peer-ip=::"               # quoted: a trailing colon would make YAML read a mapping
   #     - --denied-peer-ip=::1
   #     # IPv4 addresses written as IPv6 (::ffff:10.0.0.1 is 10.0.0.1): the ranges above must not be reachable this way.
   #     - --denied-peer-ip=::ffff:0.0.0.0-::ffff:255.255.255.255
@@ -105,6 +105,21 @@ services:
   #     # that end up direct, and a closed page's relays stay reserved for up to 10 minutes: friends who need TURN
   #     # then get none. The quotas above bound the number of relays instead.
   #     - --max-bps=2000000
+  #   # Healthy when coturn answers a STUN Binding request on UDP 3478 (keep in sync with --listening-port).
+  #   # Not turnutils_stunclient: it exits 0 even with no answer, and waits forever for one.
+  #   healthcheck:
+  #     test:
+  #       - CMD
+  #       - bash
+  #       - -c
+  #       - >-
+  #         exec 3<>/dev/udp/127.0.0.1/3478 &&
+  #         printf '\x00\x01\x00\x00\x21\x12\xa4\x42healthcheck!' >&3 &&
+  #         head -c 2 <&3 | od -An -tx1 | grep -q '01 01'
+  #     interval: 30s
+  #     timeout: 5s
+  #     start_period: 15s
+  #     retries: 3
 
 volumes:
   three-eight-data:
