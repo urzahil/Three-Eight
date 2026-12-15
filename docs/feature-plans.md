@@ -140,9 +140,11 @@ is requested once, and that a second failure does not request again.
 **Done.** `room/resume.js`, keyed by `_movieKey()` (renamed from `_subDelayKey()` in `room/settings.js`). The `positions`
 store key is a list of `[key, seconds, savedAt]`, 50 movies. Every browser saves the room's position (`expectedPosition()`,
 so a seek counts at once) on each state change while paused, every 15 s while playing, when the movie is closed or
-replaced, and in `leave()` (which `pagehide` calls). A position in the last 5 minutes, or the end, drops the entry. The
-offer is a toast with a button (`toast()` in `room/util.js` takes an `action`), shown for 20 s to the browser that started
-the movie (`asRoom` in `chooseMovieFile`). `room.resumeLimits` (`?debug`) shortens the 2 and 5 minute limits for tests.
+replaced, and in `leave()` (which `pagehide` calls), without telling anyone. A position in the last 5 minutes, or the
+end, drops the entry. Instead of an offer when the movie starts, pressing Play near the start (before the 2 minute limit)
+asks, in `#resume-dialog`, "Resume at 1:23:45" or "Start from the beginning", once per opening of the movie (Esc asks
+again next time). The question comes from `MovieSync.askPlay`, a hook `play()` calls first, so every way of playing
+(button, click, keys, media keys, picture-in-picture) asks. `room.resumeLimits` (`?debug`) shortens the 2 and 5 minute limits for tests.
 Tests: the resume part of `test/e2e.js`.
 
 **Goal.** Starting a movie the room watched before offers "Resume at 1:23:45".

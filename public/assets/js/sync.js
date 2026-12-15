@@ -124,6 +124,7 @@ export class MovieSync extends EventTarget {
     this.player = player;
     this.selfId = selfId;
     this.state = emptyState();
+    this.askPlay = null; // see play()
     this.subTexts = new Map(); // external subtitle id -> {id, name, text}, only for files the room shares now
     this.subAsked = new Map(); // shared subtitle id we lack -> ids of the peers already asked for it
     this.subEarly = new Map(); // files that arrived before the state that lists them (the sharer sends the file first)
@@ -288,10 +289,15 @@ export class MovieSync extends EventTarget {
     return this.expectedPosition() >= d - 0.5;
   }
 
-  play() {
+  /**
+   * Play for the room, from where it is or from `from` (seconds). `askPlay(pos)`, when set, is asked first and may
+   * take over (the room's "resume or start from the beginning?" question): it returns true then.
+   */
+  play(from) {
     if (!this.state.movie) return; // no film (closed for everyone): nothing to play, and nothing to tell the room
     // Play at the end starts over (from the start, not from where our copy happened to stop).
-    const pos = this.atEnd() ? 0 : this.fileMatches ? this.player.time : this.expectedPosition();
+    const pos = Number.isFinite(from) ? Math.max(0, from) : this.atEnd() ? 0 : this.fileMatches ? this.player.time : this.expectedPosition();
+    if (!Number.isFinite(from) && this.askPlay?.(pos)) return;
     this._commit({ paused: false, pos, at: this.now() });
   }
 

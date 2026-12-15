@@ -1,12 +1,11 @@
-// Resume where you left off: this browser remembers how far the room got in each movie, and offers that position to
-// whoever starts the same movie again.
+// Resume where you left off: this browser quietly remembers how far the room got in each movie; whoever presses Play
+// near the start of that movie later is asked whether to resume there or start from the beginning.
 // Methods of the Room (installed on its prototype by app.js); `this` is the Room.
 
-import { store, toast, fmtTime } from './util.js';
+import { $, store, fmtTime } from './util.js';
 
 const RESUME_MOVIES = 50; // movies whose position is remembered
 const RESUME_SAVE_MS = 15000; // how often the position is saved while the room plays
-const RESUME_OFFER_MS = 20000; // how long the offer stays up
 
 export class Resume {
   _initResume() {
@@ -17,6 +16,7 @@ export class Resume {
     this._resumeSavedAt = 0;
     // Each state change: a pause or seek is saved at once; a movie that was closed or replaced keeps where it was.
     this.sync.addEventListener('state', () => this._resumeTrack(this.sync.state.paused));
+    this.sync.askPlay = (pos) => this._askResume(pos);
     this._resumeTimer = setInterval(() => this._resumeTrack(false), 1000);
   }
 
@@ -41,6 +41,7 @@ export class Resume {
     const key = this._movieKey();
     const last = this._resumeLast;
     if (last && last.key !== key) this._resumeWrite(last); // closed or replaced: keep where it was
+    if (last?.key !== key) this._resumeAsked = null; // another movie, or the same one opened again: ask again
     if (!key) {
       this._resumeLast = null;
       return;
@@ -64,17 +65,27 @@ export class Resume {
     store.set('positions', list.length ? list.slice(-RESUME_MOVIES) : null);
   }
 
-  /** This browser just started the room's movie (chooseMovieFile): offer the position saved for it, if any. */
-  _offerResume() {
+  /**
+   * Play was pressed (`sync.askPlay`, see MovieSync.play) at `pos`. Near the start of a movie this browser has a
+   * position saved for, ask once whether to resume there or start from the beginning; true when we took over.
+   */
+  _askResume(pos) {
     const key = this._movieKey();
-    const pos = this._savedPosition();
-    this._resumeOffer?.remove();
-    if (!pos) return;
-    this._resumeOffer = toast(`You watched “${this.sync.state.movie.name}” before.`, '', RESUME_OFFER_MS, {
-      label: `Resume at ${fmtTime(pos)}`,
-      onClick: () => {
-        if (this._movieKey() === key) this.sync.seek(pos); // a normal room seek: everyone follows
-      },
-    });
+    const saved = this._savedPosition();
+    const d = $('resume-dialog');
+    if (d.open) return true; // already asking
+    if (!saved || pos >= this.resumeLimits.start || saved <= pos || this._resumeAsked === key) return false;
+    this._resumeAsked = key; // once per opening of the movie: after an answer, Play just plays
+    $('resume-text').textContent = `You stopped “${this.sync.state.movie.name}” at ${fmtTime(saved)} last time.`;
+    $('resume-resume').textContent = `Resume at ${fmtTime(saved)}`;
+    d.returnValue = ''; // Esc (or the back gesture) closes without a choice: nothing plays
+    d.addEventListener('close', () => {
+      if (this._movieKey() !== key) return; // the movie changed meanwhile
+      if (d.returnValue === 'resume') this.sync.play(saved);
+      else if (d.returnValue === 'start') this.sync.play(0);
+      else this._resumeAsked = null; // not answered: ask again on the next Play
+    }, { once: true });
+    d.showModal();
+    return true;
   }
 }

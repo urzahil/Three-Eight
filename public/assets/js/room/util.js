@@ -63,29 +63,13 @@ export function showMessage(title, text) {
   show('message');
 }
 
-/**
- * A short message at the top of the page. `action` ({ label, onClick }) adds a button, which also closes the toast.
- * Returns the toast's element (remove() takes it away early).
- */
-export function toast(text, kind = '', ms = 0, action = null) {
+export function toast(text, kind = '', ms = 0) {
   const el = document.createElement('div');
   el.className = 'toast ' + kind;
   el.textContent = text;
-  if (action) {
-    el.classList.add('has-action');
-    const b = document.createElement('button');
-    b.className = 'btn primary toast-action';
-    b.textContent = action.label;
-    b.onclick = () => {
-      el.remove();
-      action.onClick();
-    };
-    el.appendChild(b);
-  }
   $('toasts').appendChild(el);
   setTimeout(() => el.remove(), ms || (kind === 'warn' ? 6000 : 3500));
   while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
-  return el;
 }
 
 export function icon(name) {

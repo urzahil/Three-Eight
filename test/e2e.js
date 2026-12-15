@@ -410,9 +410,9 @@ async function waitFor(page, fn, arg, timeout = 15000) {
   console.log('late joiner:', a.time, c.time, c.paused);
   assert(!c.paused && Math.abs(a.time - c.time) < 0.4, 'late joiner synced');
 
-  // Resume where you left off: the room pauses at 0:20 and the movie is closed; when Alice starts it again, she is
-  // offered 0:20, and taking it seeks everyone. (The fixture lasts 40 s: the "too early / too late to resume" limits,
-  // 2 and 5 minutes, are shortened.)
+  // Resume where you left off: the room pauses at 0:20 and the movie is closed; it is opened again, and pressing Play
+  // asks whether to resume (once). Saving is silent. (The fixture lasts 40 s: the "too early / too late to resume"
+  // limits, 2 and 5 minutes, are shortened.)
   for (const p of [alice, bob, carol]) await p.evaluate(() => { room.resumeLimits = { start: 3, end: 3 }; });
   await alice.evaluate(() => { room.sync.seek(20); room.sync.pause(); });
   await waitFor(alice, () => (JSON.parse(localStorage.getItem('te.positions')) || []).some((e) => e[1] === 20));
@@ -422,14 +422,30 @@ async function waitFor(page, fn, arg, timeout = 15000) {
   await waitFor(bob, () => document.getElementById('movie-overlay').textContent.includes('Movie closed'));
   for (const p of [bob, carol]) await p.click('#movie-overlay button');
   await alice.setInputFiles('#movie-file', MOVIE);
-  await alice.waitForSelector('.toast-action', { timeout: 20000 });
-  assert.match(await alice.textContent('.toast.has-action'), /Resume at 0:20/);
-  assert.strictEqual(await bob.isVisible('.toast-action'), false, 'only the one who starts the movie is asked');
   for (const p of [bob, carol]) await p.setInputFiles('#movie-file', MOVIE);
-  for (const p of [bob, carol]) await waitFor(p, () => room.sync.fileMatches && document.getElementById('movie').readyState >= 2, null, 20000);
-  await alice.click('.toast-action');
-  for (const p of [alice, bob, carol]) await waitFor(p, () => room.sync.state.pos === 20 && Math.abs(room.player.time - 20) < 0.3); // player.time: MSE playback is shifted
-  console.log('resume where you left off: offered and seeks everyone');
+  for (const p of [alice, bob, carol]) await waitFor(p, () => room.sync.fileMatches && document.getElementById('movie').readyState >= 2, null, 20000);
+  assert.strictEqual(await alice.isVisible('#resume-dialog'), false, 'nothing asked before Play');
+  // Esc closes the question without playing; the next Play asks again.
+  await ctl(alice, '#m-play');
+  await alice.waitForSelector('#resume-dialog[open]');
+  assert.match(await alice.textContent('#resume-resume'), /Resume at 0:20/);
+  await alice.keyboard.press('Escape');
+  await sleep(500);
+  assert(await alice.evaluate(() => room.sync.state.paused), 'Esc: still paused');
+  await ctl(alice, '#m-play');
+  await alice.waitForSelector('#resume-dialog[open]');
+  await alice.click('#resume-resume');
+  for (const p of [alice, bob, carol]) await waitFor(p, () => !room.sync.state.paused && room.player.time > 19.5 && room.player.time < 23); // player.time: MSE playback is shifted
+  console.log('resume where you left off: asked on Play, resumes everyone');
+  // Asked once per opening: a later Play just plays.
+  await ctl(alice, '#m-play');
+  await waitFor(alice, () => room.sync.state.paused);
+  await alice.evaluate(() => room.sync.seek(1));
+  await ctl(alice, '#m-play');
+  await sleep(500);
+  assert(!(await alice.isVisible('#resume-dialog')) && !(await alice.evaluate(() => room.sync.state.paused)), 'asked only once');
+  await ctl(alice, '#m-play');
+  await waitFor(alice, () => room.sync.state.paused);
   // Watched to the end: forgotten.
   await alice.evaluate(() => { room.sync.seek(38); });
   await waitFor(alice, () => !(JSON.parse(localStorage.getItem('te.positions')) || []).length);
